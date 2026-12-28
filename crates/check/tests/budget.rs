@@ -6,33 +6,30 @@ use common::*;
 use sb_check::{check, check_kv, KvModel, Outcome, Verdict};
 use sb_kv::Reply;
 
-/// Overlapping appends and a read that no order explains: every order has to be tried.
-fn hard(width: u64) -> Vec<KvOperation> {
-    let writes = (0..width).map(|i| {
-        ok(
-            i,
-            0,
-            100,
-            append("k", &((b'a' + i as u8) as char).to_string()),
-            Reply::Done,
-        )
-    });
-    history(writes.chain([ok(99, 200, 201, get("k"), value("zz"))]))
+/// Overlapping identical appends, and a read that claims `read` of them: unless that is all of
+/// them, every subset has to be tried, and none of them can be left out of the argument.
+fn tangled(appends: u64, read: usize) -> Vec<KvOperation> {
+    let writes = (0..appends).map(|i| ok(i, 0, 100, append("k", "a"), Reply::Done));
+    history(writes.chain([ok(99, 200, 201, get("k"), value(&"a".repeat(read)))]))
+}
+
+fn hard() -> Vec<KvOperation> {
+    tangled(8, 9)
 }
 
 #[test]
 fn exhausted_budget_is_unknown() {
-    assert_eq!(check_kv(&hard(8), 0), Verdict::Unknown { explored: 0 });
-    assert_eq!(check_kv(&hard(8), 20), Verdict::Unknown { explored: 20 });
+    assert_eq!(check_kv(&hard(), 0), Verdict::Unknown { explored: 0 });
+    assert_eq!(check_kv(&hard(), 20), Verdict::Unknown { explored: 20 });
     assert!(matches!(
-        check_kv(&hard(8), 1_000_000),
+        check_kv(&hard(), 1_000_000),
         Verdict::Violation { .. }
     ));
 }
 
 #[test]
 fn generic_search_respects_the_budget() {
-    let result = check(&KvModel, &hard(8), 100);
+    let result = check(&KvModel, &hard(), 100);
     assert_eq!(result.outcome, Outcome::OutOfBudget);
     assert_eq!(result.explored, 100);
 }
@@ -44,7 +41,7 @@ fn an_empty_history_needs_no_budget() {
 
 #[test]
 fn a_violation_on_one_key_outranks_an_exhausted_other() {
-    let mut ops = hard(8);
+    let mut ops = hard();
     ops.push(ok(1, 300, 301, get("z"), value("ghost")));
     let h = history(ops);
     match check_kv(&h, 20) {
@@ -72,4 +69,18 @@ fn a_larger_budget_never_changes_a_verdict() {
             }
         }
     }
+}
+
+/// One impossible reply in a history far too tangled to search exhaustively on this budget.
+#[test]
+fn an_impossible_reply_is_found_even_when_the_full_search_gives_up() {
+    let mut ops = tangled(20, 20);
+    ops.push(ok(1, 300, 301, get("k"), value("ghost")));
+    let h = history(ops);
+    assert_eq!(check(&KvModel, &h, 3_000).outcome, Outcome::OutOfBudget);
+    let verdict = check_kv(&h, 5_000);
+    assert!(
+        matches!(&verdict, Verdict::Violation { culprits, .. } if *culprits == [22]),
+        "{verdict:?}"
+    );
 }

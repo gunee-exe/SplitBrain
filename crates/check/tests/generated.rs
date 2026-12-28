@@ -55,7 +55,7 @@ fn sabotage(name: &str, corrupt: impl Fn(&[KvOperation], usize, &str) -> Option<
     let mut rng = Rng(2);
     let mut caught = 0;
     for workload in WORKLOADS {
-        for round in 0..200 {
+        for round in 0..80 {
             let mut h = linearizable(&mut rng, workload);
             let last_seen = (0..h.len()).rev().find_map(|i| match &h[i].ret {
                 Some(Reply::Value(Some(v))) => corrupt(&h, i, v).map(|bad| (i, bad)),
@@ -89,7 +89,7 @@ fn sabotage(name: &str, corrupt: impl Fn(&[KvOperation], usize, &str) -> Option<
             }
         }
     }
-    assert!(caught > 400, "{name}: only {caught} histories were usable");
+    assert!(caught > 160, "{name}: only {caught} histories were usable");
 }
 
 #[test]

@@ -47,6 +47,20 @@ fn stale_read() {
     );
 }
 
+/// Two writes are missing from the value, but one of them alone settles the matter.
+#[test]
+fn stale_read_despite_several_newer_writes() {
+    explains(
+        [
+            ok(1, 0, 2_000, put("k0", "a"), Reply::Done),
+            ok(2, 1_000, 4_000, delete("k0"), Reply::Done),
+            ok(3, 5_000, 6_000, append("k0", "b"), Reply::Done),
+            ok(1, 7_000, 8_000, get("k0"), value("a")),
+        ],
+        r#"client 1 read k0 = "a" at 7-8 ms, but client 3's append of "b" had already completed at 6 ms"#,
+    );
+}
+
 #[test]
 fn lost_write() {
     explains(
@@ -56,7 +70,7 @@ fn lost_write() {
             ok(3, 4_000, 5_000, append("k0", "c;"), Reply::Done),
             ok(1, 6_000, 7_000, get("k0"), value("a;c;")),
         ],
-        r#"client 1 read k0 = "a;c;" at 6-7 ms, which includes client 3's append of "c;" but not client 2's append of "b;", completed at 3 ms before the other began: the write was lost"#,
+        r#"client 1 read k0 = "a;c;" at 6-7 ms, but that value has client 3's append of "c;" and not client 2's append of "b;", which had completed at 3 ms before the former began: the write was lost"#,
     );
 }
 
@@ -68,7 +82,7 @@ fn duplicated_append() {
             ok(2, 2_000, 3_000, append("k0", "b;"), Reply::Done),
             ok(3, 6_000, 7_000, get("k0"), value("a;b;a;")),
         ],
-        r#"client 3 read k0 = "a;b;a;" at 6-7 ms, in which client 1's append of "a;" (0-1 ms) was applied more than once"#,
+        r#"client 3 read k0 = "a;b;a;" at 6-7 ms, but that value contains client 1's append of "a;" (0-1 ms) more than once"#,
     );
 }
 
@@ -102,7 +116,7 @@ fn reordered_appends() {
             ok(2, 2_000, 3_000, append("k0", "b;"), Reply::Done),
             ok(3, 6_000, 7_000, get("k0"), value("b;a;")),
         ],
-        r#"client 3 read k0 = "b;a;" at 6-7 ms, which puts client 2's append of "b;" before client 1's append of "a;", although the latter had completed at 1 ms before the former began at 2 ms"#,
+        r#"client 3 read k0 = "b;a;" at 6-7 ms, but that value puts client 2's append of "b;" before client 1's append of "a;", although the latter had completed at 1 ms before the former began at 2 ms"#,
     );
 }
 
@@ -159,7 +173,7 @@ fn failed_swap_that_should_have_succeeded() {
 fn anything_else_gets_an_honest_generic_text() {
     explains(
         [ok(1, 0, 1_000, put("k0", "a"), Reply::Swapped(true))],
-        r#"client 1's put of "a" to k0 at 0-1 ms got a reply that such an operation cannot have"#,
+        r#"client 1's put of "a" on k0 at 0-1 ms got a reply that such an operation cannot have"#,
     );
     // Both swaps claim to have replaced the same value, at the same time.
     explains(
