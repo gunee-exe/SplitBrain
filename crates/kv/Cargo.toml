@@ -1,0 +1,11 @@
+[package]
+name = "sb-kv"
+description = "Replicated key-value state machine with exactly-once client sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

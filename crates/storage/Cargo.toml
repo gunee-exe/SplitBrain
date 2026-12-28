@@ -1,0 +1,13 @@
+[package]
+name = "sb-storage"
+description = "Write-ahead log, crash recovery and binary codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sb-raft.workspace = true
+sb-kv.workspace = true
