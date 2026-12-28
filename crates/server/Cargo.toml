@@ -4,13 +4,29 @@ description = "The same replica on real sockets and real disks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# Newer than the rest of the workspace for `File::try_lock`, which keeps two processes off one
+# data directory without unsafe code or a dependency.
+rust-version = "1.89"
 
 [lints]
 workspace = true
+
+# `doc = false`: the documentation of a binary `sb-server` would overwrite that of the library.
+[[bin]]
+name = "sb-server"
+path = "src/bin/sb-server.rs"
+doc = false
+
+[[bin]]
+name = "sb-client"
+path = "src/bin/sb-client.rs"
+doc = false
 
 [dependencies]
 sb-raft.workspace = true
 sb-kv.workspace = true
 sb-storage.workspace = true
 sb-replica.workspace = true
+
+[dev-dependencies]
 sb-check.workspace = true
