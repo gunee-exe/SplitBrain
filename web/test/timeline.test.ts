@@ -100,6 +100,12 @@ describe('messages', () => {
     expect(by.get(2)!.t1).toBeGreaterThan(1); // a visible stub, not a zero-length line
     expect(by.get(3)).toMatchObject({ t1: 12, fate: 'down' });
     expect(by.get(4)).toMatchObject({ t1: 99, fate: 'in-flight' });
+    expect([1, 2, 3, 4].map((id) => by.get(id)!.stub)).toEqual([false, true, false, false]);
+  });
+
+  it('lets a message that a partition stopped on arrival reach the lane', () => {
+    const tl = buildTimeline(report([send(0, 1, 10), { t: 10, k: 'drop', id: 1, why: 'partition' }]));
+    expect(tl.messages[0]).toMatchObject({ t1: 10, fate: 'partition', stub: false });
   });
 });
 

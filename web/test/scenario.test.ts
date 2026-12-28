@@ -28,6 +28,12 @@ describe('scenario editing', () => {
     s = addFault(s, { at_us: 4, dur_us: 1, kind: 'partition', group: [4, 5] });
     expect(withNodes(s, 3).faults).toEqual([{ at_us: 2, dur_us: 1, kind: 'partition', group: [1] }]);
   });
+  it('keeps faults about a spare node that an add-node fault introduces', () => {
+    let s = addFault(scenario({ nodes: 4 }), { at_us: 1, dur_us: 1, kind: 'add-node', node: 5 });
+    s = addFault(s, { at_us: 2, dur_us: 1, kind: 'crash', node: 5 });
+    s = addFault(s, { at_us: 3, dur_us: 1, kind: 'crash', node: 4 });
+    expect(withNodes(s, 3).faults.map((f) => f.at_us)).toEqual([1, 2]);
+  });
   it('makes a sensible new fault of every kind', () => {
     for (const k of ['crash', 'partition', 'cut-link', 'pause', 'clock-rate', 'slow'] as const) {
       const f = blankFault(k, 1000, scenario());

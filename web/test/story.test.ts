@@ -16,6 +16,12 @@ describe('story', () => {
     expect(s.tone).toBe('ok');
     expect(s.title).toMatch(/nothing broke/i);
   });
+  it('admits when the history checker gave up', () => {
+    const r = report([]);
+    r.stats.lin_unknown = 1;
+    expect(tell(r).body).toMatch(/not checked/i);
+    expect(tell(r).title).not.toMatch(/nothing broke/i);
+  });
   it('treats a failure of the correct engine as our bug', () => {
     const v = { rule: 'election-safety', t: 1, detail: 'd', nodes: [1, 2], ops: [] };
     expect(tell(report([], { violation: v })).body).toMatch(/bug in splitbrain itself/i);

@@ -38,6 +38,8 @@ export interface Violation {
 export interface Stats {
   events: number; messages: number; dropped: number; elections: number; crashes: number;
   fsyncs: number; ops_ok: number; ops_total: number; end_us: number;
+  /** 1 if the linearizability checker ran out of budget, so the history was not verified. */
+  lin_unknown?: number;
 }
 
 export type OpResult = 'done' | { value: string | null } | { swapped: boolean } | null;
