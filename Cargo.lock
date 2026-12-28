@@ -43,7 +43,7 @@ dependencies = [
 name = "sb-explore"
 version = "0.1.0"
 dependencies = [
- "sb-check",
+ "sb-kv",
  "sb-raft",
  "sb-sim",
  "serde",
@@ -104,6 +104,7 @@ name = "sb-wasm"
 version = "0.1.0"
 dependencies = [
  "sb-explore",
+ "sb-raft",
  "sb-sim",
  "serde",
  "serde_json",

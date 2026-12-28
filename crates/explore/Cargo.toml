@@ -11,6 +11,6 @@ workspace = true
 [dependencies]
 sb-raft.workspace = true
 sb-sim.workspace = true
-sb-check.workspace = true
+sb-kv.workspace = true
 serde.workspace = true
 serde_json.workspace = true
