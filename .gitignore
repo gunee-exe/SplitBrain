@@ -4,3 +4,5 @@ dist/
 *.log
 .DS_Store
 /data/
+# Built by scripts/build-wasm.sh
+/web/public/splitbrain.wasm
