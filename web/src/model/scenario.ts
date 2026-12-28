@@ -25,7 +25,8 @@ export function updateFault(s: Scenario, i: number, patch: Partial<Fault>): { sc
 }
 
 export function withNodes(s: Scenario, nodes: number): Scenario {
-  const ok = (n: number) => n <= nodes;
+  const spares = new Set(s.faults.flatMap((f) => (f.kind === 'add-node' && f.node > s.nodes ? [f.node] : [])));
+  const ok = (n: number) => n <= nodes || spares.has(n);
   const faults = s.faults.flatMap((f): Fault[] => {
     switch (f.kind) {
       case 'partition': {
@@ -63,7 +64,7 @@ export function faultLabel(f: Fault): string {
     case 'cut-link': return `cut n${f.from}→n${f.to}`;
     case 'pause': return `pause n${f.node}`;
     case 'clock-rate': return `clock n${f.node} ×${f.permille / 1000}`;
-    case 'slow': return `slow n${f.node} +${f.extra_us / 1000} ms`;
+    case 'slow': return `slow n${f.node} +${Math.round(f.extra_us / 100) / 10} ms`;
     case 'add-node': return `add n${f.node}`;
     case 'remove-node': return `remove n${f.node}`;
   }

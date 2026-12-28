@@ -1,7 +1,7 @@
 import inlineWasm from 'virtual:wasm';
 import type { BugInfo, HuntResult, Report, Scenario, ShrinkProgress } from '../types';
 import { EngineError, type Engine, type EngineCore, type Method } from './core';
-import { makeCore, type Init, type Reply } from './worker';
+import { makeCore, type Init, type Reply } from './protocol';
 import EngineWorker from './worker?worker&inline';
 
 /** Forwards every method to `call`; the two hosts differ only in how they do that. */

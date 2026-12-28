@@ -95,6 +95,9 @@ export function tell(r: Report): Telling {
   const { bugs, faults } = r.scenario;
   if (!r.violation) {
     const under = faults.length ? `under ${faults.length} fault${faults.length === 1 ? '' : 's'}` : 'with no faults';
+    if (r.stats.lin_unknown) {
+      return { tone: 'ok', title: 'No verdict on this run', body: 'The cluster’s own rules held, but the client history was too tangled to check within budget, so linearizability was not checked to the end.' };
+    }
     return {
       tone: 'ok', title: 'Nothing broke in this run',
       body: bugs.length

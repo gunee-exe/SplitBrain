@@ -13,6 +13,8 @@ export interface Msg {
   t0: number; t1: number;
   /** `recv`, `in-flight`, or why it was dropped. */
   fate: string;
+  /** Lost on the way, so its line stops short of the receiver. */
+  stub: boolean;
   dup: number | null;
 }
 export interface OpSpan extends HistoryOp { t0: number; t1: number; open: boolean; tries: { t: number; to: number }[] }
@@ -119,7 +121,7 @@ export function buildTimeline(report: Report): Timeline {
       case 'send': {
         const m: Msg = {
           id: e.id, from: e.from, to: e.to, type: e.type, term: e.term, info: e.info,
-          t0: e.t, t1: e.arrive ?? e.t + stub, fate: 'in-flight', dup: null,
+          t0: e.t, t1: e.arrive ?? e.t + stub, fate: 'in-flight', stub: e.arrive === null, dup: null,
         };
         messages.push(m);
         byId.set(e.id, m);
@@ -136,8 +138,7 @@ export function buildTimeline(report: Report): Timeline {
         const m = byId.get(e.id);
         if (!m || m.fate === 'recv') break;
         m.fate = e.why;
-        // Dropped on arrival: the line reaches the lane. Lost on the way: keep the stub.
-        m.t1 = Math.max(e.t, m.t0 + stub * (e.t > m.t0 ? 0 : 1));
+        if (!m.stub) m.t1 = e.t;
         break;
       }
       case 'fault': {
