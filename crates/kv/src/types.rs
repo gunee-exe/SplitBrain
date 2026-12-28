@@ -5,19 +5,37 @@ pub type Value = String;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
-    Get { key: Key },
-    Put { key: Key, value: Value },
+    Get {
+        key: Key,
+    },
+    Put {
+        key: Key,
+        value: Value,
+    },
     /// Appends to the current value (missing = empty). Double application is visible.
-    Append { key: Key, value: Value },
+    Append {
+        key: Key,
+        value: Value,
+    },
     /// `expect = None` means "only if absent".
-    Cas { key: Key, expect: Option<Value>, value: Value },
-    Delete { key: Key },
+    Cas {
+        key: Key,
+        expect: Option<Value>,
+        value: Value,
+    },
+    Delete {
+        key: Key,
+    },
 }
 
 impl Op {
     pub fn key(&self) -> &str {
         match self {
-            Op::Get { key } | Op::Put { key, .. } | Op::Append { key, .. } | Op::Cas { key, .. } | Op::Delete { key } => key,
+            Op::Get { key }
+            | Op::Put { key, .. }
+            | Op::Append { key, .. }
+            | Op::Cas { key, .. }
+            | Op::Delete { key } => key,
         }
     }
     pub fn is_read(&self) -> bool {
