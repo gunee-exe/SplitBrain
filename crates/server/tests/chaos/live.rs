@@ -254,3 +254,24 @@ fn a_failing_disk_stops_the_server_and_loses_nothing_acknowledged() {
     assert_eq!(value.len(), acknowledged * 1000);
     assert!(fs::read_dir(cluster.data_dir(1)).unwrap().count() >= 3);
 }
+
+/// The first thing a joining server needs is an address book, the second is to be let in.
+#[test]
+fn a_server_joins_and_catches_up_from_a_snapshot() {
+    let _alone = one_at_a_time();
+    let mut cluster = Cluster::start(1, None);
+    let mut client = cluster.client();
+    for _ in 0..400 {
+        append(&mut client, "k", "x").unwrap();
+    }
+    cluster.launch(2);
+    while let Err(e) = client.add_member(2) {
+        // Until it has introduced itself.
+        assert!(matches!(e, Error::Refused(_)), "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cluster.wait_for_convergence();
+    let newcomer = cluster.client().status(2).unwrap();
+    assert_eq!(newcomer.members, [1, 2]);
+    assert!(newcomer.snapshot >= 300, "{newcomer:?}");
+}

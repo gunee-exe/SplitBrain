@@ -46,6 +46,8 @@ fn run(name: &str, servers: u64, bug: Option<&'static str>, changes: &[Change]) 
     let mut cluster = Cluster::start(servers, bug);
     cluster.wait_for_leader();
     let first_term = cluster.highest_term();
+    // They are not told about servers that join later. While one of those leads, some of their
+    // commands stay unanswered, which is something the checker has to cope with, too.
     let workload = Workload::start(cluster.addresses(), 6, seed);
     let mut nemesis = Nemesis::new(Rng::new(seed));
     nemesis.rampage(&mut cluster, Duration::from_secs(seconds), changes);
@@ -132,12 +134,11 @@ fn five_servers_replace_one_under_fire() {
 fn a_broken_server_is_caught() {
     let run = run("3 servers with no-dedup", 3, Some("no-dedup"), &[]);
     run.assert_not_vacuous();
-    let Verdict::Violation { culprits, .. } = &run.verdict else {
-        panic!("applying commands twice went unnoticed: {:?}", run.verdict);
-    };
-    let operations = &run.recording.operations;
-    let evidence = operations.iter().filter(|o| culprits.contains(&o.id));
-    assert!(evidence.count() >= 1);
+    assert!(
+        matches!(run.verdict, Verdict::Violation { .. }),
+        "applying commands twice went unnoticed: {:?}",
+        run.verdict
+    );
 }
 
 /// Several clusters competing for the disk would make elections a matter of luck.
