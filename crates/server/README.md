@@ -41,8 +41,9 @@ is on the disk.
 
 `cargo test -p sb-server` takes about a minute. `tests/chaos` runs clusters of three and five
 processes, kills them with SIGKILL, cuts and delays connections and changes the membership, while
-clients record what they were told. The checker then has to find an order that explains it all. The
-same test with a server that applies retries twice (`--bug no-dedup`) has to fail.
+clients record what they were told. The checker then has to find an order that explains it all. As
+a control, the same test with a server that applies retries twice (`--bug no-dedup`), and one that
+answers reads without checking that it still leads (`--bug stale-read`), has to end in a violation.
 
 ```sh
 SB_CHAOS_SECONDS=300 SB_CHAOS_SEED=7 cargo test -p sb-server --test chaos -- --nocapture under_fire

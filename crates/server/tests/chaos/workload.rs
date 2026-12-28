@@ -18,7 +18,9 @@ const KEYS: u64 = 3;
 const KEY_LIFETIME: Duration = Duration::from_millis(500);
 
 const TIMEOUTS: Timeouts = Timeouts {
-    attempt: Duration::from_millis(400),
+    // Shorter than an election: writers must reach the next leader while the last one still
+    // believes in itself, or nobody could tell that its answers are out of date.
+    attempt: Duration::from_millis(150),
     // Short enough for some commands to be given up, with their outcome unknown.
     total: Duration::from_millis(1500),
 };
@@ -98,6 +100,9 @@ impl Recorder {
     }
 
     fn work(mut self, mut rng: Rng, stop: &AtomicBool) -> Recording {
+        // Some clients only read. The others soon notice when they are talking to a deposed leader,
+        // as their writes hang. These stay with it for as long as it answers, right or wrong.
+        let kinds = if self.id.is_multiple_of(3) { 40 } else { 100 };
         // What this client last saw under each key, to have swaps that succeed.
         let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
         while !stop.load(Ordering::Relaxed) {
@@ -105,7 +110,7 @@ impl Recorder {
             let key = format!("k{generation}.{}", rng.below(KEYS));
             // Unique, so that a value tells which commands made it, and how often.
             let value = format!("{}.{};", self.id, self.operations.len());
-            let op = match rng.below(100) {
+            let op = match rng.below(kinds) {
                 0..40 => Op::Get { key },
                 40..75 => Op::Append { key, value },
                 75..88 => Op::Cas {

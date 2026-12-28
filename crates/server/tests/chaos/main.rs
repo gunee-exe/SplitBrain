@@ -6,7 +6,7 @@
 //! * `workload`: clients write down what they were told, for `sb-check` to judge
 //! * `live`: single behaviours that take a running server to see
 //!
-//! `SB_CHAOS_SECONDS` sets the length of each run (default 12), `SB_CHAOS_SEED` the choice of
+//! `SB_CHAOS_SECONDS` sets the length of each run (default 8), `SB_CHAOS_SEED` the choice of
 //! faults. A seed fixes which faults happen, but not how they interleave with the servers: that
 //! kind of replay is what the simulator is for.
 //!
@@ -37,11 +37,10 @@ struct Run {
     verdict: Verdict,
 }
 
-fn run(name: &str, servers: u64, bug: Option<&'static str>, changes: &[Change]) -> Run {
+fn run(name: &str, servers: u64, seed: u64, bug: Option<&'static str>, changes: &[Change]) -> Run {
     let _alone = one_at_a_time();
     let began = Instant::now();
-    let seconds = env_or("SB_CHAOS_SECONDS", 12);
-    let seed = env_or("SB_CHAOS_SEED", 1);
+    let seconds = env_or("SB_CHAOS_SECONDS", 8);
 
     let mut cluster = Cluster::start(servers, bug);
     cluster.wait_for_leader();
@@ -113,7 +112,7 @@ impl Run {
 #[test]
 fn three_servers_grow_and_shrink_under_fire() {
     let changes = [Change::Add(4), Change::RemoveLeader];
-    let run = run("3 servers", 3, None, &changes);
+    let run = run("3 servers", 3, env_or("SB_CHAOS_SEED", 1), None, &changes);
     run.assert_correct();
     run.assert_not_vacuous();
     assert_eq!(run.nemesis.changes, 2);
@@ -122,23 +121,35 @@ fn three_servers_grow_and_shrink_under_fire() {
 #[test]
 fn five_servers_replace_one_under_fire() {
     let changes = [Change::Remove(2), Change::Add(2)];
-    let run = run("5 servers", 5, None, &changes);
+    let run = run("5 servers", 5, env_or("SB_CHAOS_SEED", 1), None, &changes);
     run.assert_correct();
     run.assert_not_vacuous();
     assert_eq!(run.nemesis.changes, 2);
 }
 
-/// The negative control: the same faults, the same clients, the same checker, and a server that
-/// applies retried commands twice. If this passes unnoticed, the tests above prove nothing.
+/// Two negative controls: the same faults, the same clients, the same checker, and a broken
+/// server. If these pass unnoticed, the tests above prove nothing.
 #[test]
-fn a_broken_server_is_caught() {
-    let run = run("3 servers with no-dedup", 3, Some("no-dedup"), &[]);
-    run.assert_not_vacuous();
-    assert!(
-        matches!(run.verdict, Verdict::Violation { .. }),
-        "applying commands twice went unnoticed: {:?}",
-        run.verdict
-    );
+fn applying_retries_twice_is_caught() {
+    assert_caught("no-dedup");
+}
+
+#[test]
+fn reading_from_a_deposed_leader_is_caught() {
+    assert_caught("stale-read");
+}
+
+/// Takes several attempts if need be: a stale read, for one, only shows if a client asks in the
+/// fraction of a second between the election of a new leader and the old one stepping down.
+fn assert_caught(bug: &'static str) {
+    const ATTEMPTS: u64 = 5;
+    let first_seed = env_or("SB_CHAOS_SEED", 1);
+    let caught = (first_seed..first_seed + ATTEMPTS).any(|seed| {
+        let run = run(&format!("3 servers with {bug}"), 3, seed, Some(bug), &[]);
+        run.assert_not_vacuous();
+        matches!(run.verdict, Verdict::Violation { .. })
+    });
+    assert!(caught, "{bug} went unnoticed {ATTEMPTS} times");
 }
 
 /// Several clusters competing for the disk would make elections a matter of luck.
