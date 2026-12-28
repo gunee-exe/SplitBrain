@@ -1,6 +1,6 @@
 //! Seeded generators, so every property test replays exactly from its seed.
 use sb_kv::{Command, Op, Reply};
-use sb_raft::{Entry, HardState, Membership, Message, Payload, Snapshot, SnapshotMeta};
+use sb_raft::{Entry, Membership, Message, Payload, Snapshot, SnapshotMeta};
 
 pub struct Rng(u64);
 
@@ -72,13 +72,6 @@ impl Rng {
                 membership: self.membership(),
             },
             data: self.bytes(),
-        }
-    }
-
-    pub fn hard_state(&mut self) -> HardState {
-        HardState {
-            term: self.int(),
-            vote: self.flip().then(|| self.int()),
         }
     }
 
