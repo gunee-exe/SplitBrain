@@ -30,7 +30,11 @@ class WorkerEngine extends Remote {
     };
     worker.onerror = (e) => this.failAll(new EngineError(e.message || 'The worker stopped.'));
   }
-  private failAll(e: Error) { for (const p of this.waiting.values()) p.fail(e); this.waiting.clear(); }
+  private failAll(e: Error) {
+    const all = [...this.waiting.values()];
+    this.waiting.clear(); // first: a handler may dispose of this engine, which ends up here again
+    for (const p of all) p.fail(e);
+  }
 
   /** Rejects when workers are blocked; some browsers only report that by staying silent. */
   static start(init: Init): Promise<WorkerEngine> {

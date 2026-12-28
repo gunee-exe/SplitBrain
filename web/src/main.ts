@@ -162,6 +162,7 @@ function adopt(r: Report, place: Place, ms: number, t?: number | null) {
   chart.setSelection(selection);
   seek(t ?? (place === 'keep' ? time : (tl.moment ?? 0)));
   drawVerdict();
+  drawAbout();
   drawFaultPanel();
   drawKnobs();
   drawStatus(ms);
@@ -409,9 +410,15 @@ function pickBug(name: string, rerun = true) {
     b.tabIndex = on ? 0 : -1;
   }
   $<HTMLSelectElement>('bug-select').value = name;
-  $('bug-about').textContent = name ? (BUG_STORIES[name]?.wrong ?? describe.get(name) ?? '') : 'The engine as it should be. Hunt for a violation anyway, or draw faults and try to break it by hand.';
+  drawAbout();
   if (!busy) $('hunt').firstElementChild!.textContent = name ? 'Hunt' : 'Hunt anyway';
   if (rerun && !busy) void invite();
+}
+/** What the planted bug does and, once it has done its damage, what correct code does instead. */
+function drawAbout() {
+  const right = bug && report?.violation && !busy ? BUG_STORIES[bug]?.right : undefined;
+  const wrong = bug ? (BUG_STORIES[bug]?.wrong ?? describe.get(bug) ?? '') : 'The engine as it should be. Hunt for a violation anyway, or draw faults and try to break it by hand.';
+  $('bug-about').replaceChildren(h('span', {}, wrong), ...(right ? [h('b', {}, `Correct: ${right}`)] : []));
 }
 const describe = new Map<string, string>();
 

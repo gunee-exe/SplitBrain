@@ -71,6 +71,7 @@ main { display: grid; grid-template-columns: 264px minmax(0, 1fr); }
 .bugs button[aria-checked='true'] { background: var(--ink); color: var(--bg); }
 .bugs button:last-child { margin-top: 5px; }
 .about { font-size: 15px; line-height: 1.4; color: var(--soft); min-height: 8.4em; padding-top: 10px; border-top: 1px solid var(--rule); }
+.about b { display: block; margin-top: 8px; font-weight: 400; color: var(--ink); }
 .go { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 50px; font-size: 20px; font-weight: 600; background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .go[data-busy] { background: var(--bg); color: var(--ink); }
 .wide { min-height: 40px; }

@@ -73,6 +73,17 @@ describe('level of detail', () => {
     th.reset();
     expect(th.take(3, 10.2, 11)).toBe(true);
   });
+  it('merges wider columns when the sheet is crowded', () => {
+    const th = new PixelThinner(1000, 5);
+    expect(th.take(3, 10, 11)).toBe(true);
+    expect(th.take(3, 12, 12)).toBe(false);
+    expect(th.take(3, 15, 16)).toBe(true);
+  });
+  it('counts the marks in a window without visiting them all', () => {
+    const n = 1000, s = Float64Array.from({ length: n }, (_, i) => i), ix = new BlockIndex(s, s);
+    expect(ix.startsWithin(100, 199)).toBe(100);
+    expect(ix.startsWithin(-5, 2000)).toBe(n);
+  });
 });
 
 describe('layout', () => {

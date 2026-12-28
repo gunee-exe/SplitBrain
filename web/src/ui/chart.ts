@@ -230,17 +230,20 @@ export class SpaceTime {
   private isSel(kind: 'msg' | 'op' | 'fault', id: number) { return this.selection?.kind === kind && this.selection.id === id; }
 
   private drawMessages(ctx: CanvasRenderingContext2D, tl: Timeline) {
-    const thin = new PixelThinner(Math.ceil(this.w));
-    const groups = new Map<string, { colour: string; vote: boolean; reply: boolean; path: Path2D }>();
+    const crowd = tl.messageIndex.startsWithin(this.view.t0, this.view.t1);
+    const thin = new PixelThinner(Math.ceil(this.w), Math.min(8, Math.max(1, crowd / 2500)));
+    const groups = new Map<string, { colour: string; vote: boolean; reply: boolean; path: Path2D; paths: Path2D[]; n: number }>();
     const marks = new Path2D();
     let drawn = 0;
     tl.messageIndex.query(this.view.t0, this.view.t1, (i) => {
       const m = tl.messages[i]!, x0 = this.x(m.t0), x1 = this.x(m.t1), vote = m.type.startsWith('vote'), reply = m.type.endsWith('reply');
-      if (!thin.take(m.from * 256 + m.to * 16 + (vote ? 2 : 0) + (reply ? 1 : 0), x0, x1)) return;
+      if (!thin.take(m.from * 256 + m.to * 16 + (vote ? 2 : 0) + (reply ? 1 : 0) + (m.fate === 'recv' ? 0 : 4), x0, x1)) return;
       drawn++;
       const key = `${m.term % 6}${m.term === 0}${vote}${reply}`;
       let g = groups.get(key);
-      if (!g) groups.set(key, (g = { colour: termColour(this.pal, m.term), vote, reply, path: new Path2D() }));
+      if (!g) groups.set(key, (g = { colour: termColour(this.pal, m.term), vote, reply, path: new Path2D(), paths: [], n: 0 }));
+      // Rasterisers slow down badly on one path with thousands of crossing lines.
+      if (g.n++ % 256 === 0) g.paths.push((g.path = new Path2D()));
       const y0 = this.nodeY(m.from), y = this.endY(m);
       g.path.moveTo(x0, y0); g.path.lineTo(x1, y);
       if (m.dup !== null) { g.path.moveTo(x0, y0); g.path.lineTo(this.x(m.dup), y); }
@@ -254,7 +257,7 @@ export class SpaceTime {
       ctx.lineWidth = g.vote ? 1.6 : 1.2;
       ctx.setLineDash(g.vote ? [5, 3] : []);
       ctx.strokeStyle = g.colour;
-      ctx.stroke(g.path);
+      for (const path of g.paths) ctx.stroke(path);
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = Math.min(1, alpha * 1.8);

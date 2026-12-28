@@ -52,6 +52,15 @@ export class BlockIndex {
       if (ends[i]! > this.maxEnd[b]!) this.maxEnd[b] = ends[i]!;
     }
   }
+  /** How many items start within the window. */
+  startsWithin(t0: number, t1: number): number {
+    const below = (t: number, orAt: boolean) => {
+      let lo = 0, hi = this.starts.length;
+      while (lo < hi) { const m = (lo + hi) >> 1, s = this.starts[m]!; if (s < t || (orAt && s === t)) lo = m + 1; else hi = m; }
+      return lo;
+    };
+    return below(t1, true) - below(t0, false);
+  }
   query(t0: number, t1: number, visit: (i: number) => void): void {
     this.lastScanned = 0;
     for (let b = 0; b < this.maxEnd.length; b++) {
@@ -70,11 +79,12 @@ export class BlockIndex {
 /** Drops marks that would land on the same pixels as one already drawn. */
 export class PixelThinner {
   private readonly seen = new Set<number>();
-  constructor(private readonly width: number) {}
+  /** `column` is how many pixels count as one place. */
+  constructor(private readonly width: number, private readonly column = 1) {}
   reset() { this.seen.clear(); }
   /** `pair` < 4096 identifies the two lanes and the style. */
   take(pair: number, x0: number, x1: number): boolean {
-    const clampX = (x: number) => Math.round(Math.min(Math.max(x, -this.width), 2 * this.width)) + this.width;
+    const clampX = (x: number) => Math.round(Math.min(Math.max(x, -this.width), 2 * this.width) / this.column) + this.width;
     const w = 3 * this.width + 2;
     const key = (clampX(x0) * w + clampX(x1)) * 4096 + pair;
     if (this.seen.has(key)) return false;
