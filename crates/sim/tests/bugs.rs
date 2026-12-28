@@ -1,0 +1,48 @@
+//! Every bug in the zoo must be found by nothing but random scenarios.
+//!
+//! `SB_ZOO_HITS=101 cargo test --release -p sb-sim --test bugs -- --ignored --nocapture`
+//! measures how long that takes.
+mod common;
+
+use common::*;
+use sb_raft::{Bug, BugSet};
+use std::collections::BTreeMap;
+
+/// Measures the seeds between consecutive finds.
+#[test]
+#[ignore = "a measurement, not a test"]
+fn how_many_seeds_each_bug_takes() {
+    let hits = env_u64("SB_ZOO_HITS", 25) as usize;
+    let max_seeds = env_u64("SB_ZOO_SEEDS", 100_000);
+    let only = std::env::var("SB_ZOO_BUG").ok();
+    println!("| bug | found/seeds | first | median gap | rules |\n|---|---|---|---|---|");
+    for &bug in Bug::ALL {
+        if only.as_ref().is_some_and(|name| name != bug.name()) {
+            continue;
+        }
+        let mut found = Vec::new();
+        let mut rules = BTreeMap::<&str, u32>::new();
+        let mut tried = 0;
+        while tried < max_seeds && found.len() < hits {
+            let batch = tried..(tried + 500).min(max_seeds);
+            tried = batch.end;
+            sweep(batch, BugSet::NONE.with(bug), |scenario, report| {
+                if let Some(v) = &report.violation {
+                    found.push(scenario.seed);
+                    *rules.entry(v.rule.name()).or_default() += 1;
+                }
+            });
+        }
+        found.sort_unstable();
+        let mut gaps: Vec<u64> = found.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_unstable();
+        let show = |n: Option<&u64>| n.map_or("-".into(), u64::to_string);
+        println!(
+            "| {} | {}/{tried} | {} | {} | {rules:?} |",
+            bug.name(),
+            found.len(),
+            show(found.first()),
+            show(gaps.get(gaps.len() / 2)),
+        );
+    }
+}
