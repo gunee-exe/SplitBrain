@@ -1,0 +1,202 @@
+//! A machine in the simulated cluster: one replica, its disk, and the process around it.
+use crate::disk::SimDisk;
+use crate::queue::Micros;
+use crate::trace::NodeTrace;
+use sb_kv::Command;
+use sb_raft::{Index, Message, NodeId, Role, Term};
+use sb_replica::{Output, Replica};
+use std::collections::VecDeque;
+
+/// Local clock period.
+pub(crate) const TICK: Micros = 10_000;
+
+/// How many messages the kernel holds for a process that is not reading. Roughly a socket
+/// buffer's worth; beyond that they are dropped.
+const INBOX_LIMIT: usize = 512;
+
+/// Something for the process to do.
+#[derive(Debug)]
+pub(crate) enum Work {
+    Tick,
+    /// `id` identifies the message in the trace.
+    Peer {
+        id: u64,
+        from: NodeId,
+        msg: Message,
+    },
+    Client {
+        req: u64,
+        cmd: Command,
+    },
+    /// An operator's attempt at the membership change of this fault.
+    Reconfigure {
+        fault: usize,
+    },
+}
+
+/// Whether a machine has a running process.
+pub(crate) enum Power {
+    /// A spare that has not joined yet.
+    Unborn,
+    On(Box<Replica<SimDisk>>),
+    /// Crashed; the disk waits for the restart.
+    Off(SimDisk),
+    /// The process died on its own. It does not come back: the run has already failed.
+    Dead,
+}
+
+pub(crate) struct Node {
+    pub id: NodeId,
+    pub power: Power,
+    /// Incremented by every boot, so events addressed to an earlier life are recognisable.
+    pub life: u32,
+    /// Active crash faults; overlapping ones must all heal before the restart.
+    pub crashes: u32,
+    pub pauses: u32,
+    /// Local clock speed, 1000 = real time.
+    pub permille: u32,
+    /// Output withheld until the running fsync completes. The process blocks meanwhile.
+    pub syncing: Option<Output>,
+    /// The fsync completed while the process was paused.
+    pub sync_landed: bool,
+    pub fsyncs: u64,
+    /// The clock ticked while the process was not running. Several missed ticks collapse into
+    /// one, as with any ordinary timer, so a stalled process does not notice how long it was
+    /// away. Leases that trust the local clock fail exactly here.
+    pub missed_tick: bool,
+    inbox: VecDeque<Work>,
+    /// Leadership last reported to the invariant checks.
+    pub led: Option<Term>,
+    /// Snapshot index last reported to them.
+    pub seen_snapshot: Index,
+    /// Last state written to the trace.
+    pub traced: Option<NodeTrace>,
+}
+
+impl Node {
+    pub fn new(id: NodeId, exists: bool) -> Self {
+        Node {
+            id,
+            power: if exists {
+                Power::Off(SimDisk::new())
+            } else {
+                Power::Unborn
+            },
+            life: 0,
+            crashes: 0,
+            pauses: 0,
+            permille: 1000,
+            syncing: None,
+            sync_landed: false,
+            fsyncs: 0,
+            missed_tick: false,
+            inbox: VecDeque::new(),
+            led: None,
+            seen_snapshot: 0,
+            traced: None,
+        }
+    }
+
+    pub fn replica(&self) -> Option<&Replica<SimDisk>> {
+        match &self.power {
+            Power::On(replica) => Some(replica),
+            _ => None,
+        }
+    }
+
+    pub fn term(&self) -> Option<Term> {
+        self.replica().map(|r| r.raft().term())
+    }
+
+    pub fn is_up(&self) -> bool {
+        matches!(self.power, Power::On(_))
+    }
+
+    /// Whether the process can take work right now.
+    pub fn is_ready(&self) -> bool {
+        self.is_up() && self.pauses == 0 && self.syncing.is_none()
+    }
+
+    /// The replica, if it leads and its state has been released, i.e. is not ahead of what
+    /// the rest of the world may know.
+    pub fn settled_leader(&self) -> Option<&Replica<SimDisk>> {
+        self.replica().filter(|r| {
+            let raft = r.raft();
+            raft.role() == Role::Leader && self.led == Some(raft.term())
+        })
+    }
+
+    /// Queues work for a process that is up but not ready. Hands it back if the buffer is full.
+    pub fn enqueue(&mut self, work: Work) -> Result<(), Work> {
+        match work {
+            Work::Tick => self.missed_tick = true,
+            work if self.inbox.len() >= INBOX_LIMIT => return Err(work),
+            work => self.inbox.push_back(work),
+        }
+        Ok(())
+    }
+
+    /// The next thing to do. Timers fire before queued messages are read.
+    pub fn next_work(&mut self) -> Option<Work> {
+        if std::mem::take(&mut self.missed_tick) {
+            return Some(Work::Tick);
+        }
+        self.inbox.pop_front()
+    }
+
+    /// Everything a power loss takes with it. Returns the unread messages.
+    pub fn lose_memory(&mut self) -> VecDeque<Work> {
+        self.syncing = None;
+        self.sync_landed = false;
+        self.missed_tick = false;
+        self.led = None;
+        std::mem::take(&mut self.inbox)
+    }
+
+    /// Real time between two ticks of the local clock.
+    pub fn tick_interval(&self) -> Micros {
+        TICK * 1000 / Micros::from(self.permille)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missed_ticks_collapse_and_messages_keep_their_order() {
+        let mut n = Node::new(1, true);
+        for fault in 0..2 {
+            n.enqueue(Work::Reconfigure { fault }).unwrap();
+            n.enqueue(Work::Tick).unwrap();
+        }
+        assert!(matches!(n.next_work(), Some(Work::Tick)));
+        assert!(matches!(
+            n.next_work(),
+            Some(Work::Reconfigure { fault: 0 })
+        ));
+        assert!(matches!(
+            n.next_work(),
+            Some(Work::Reconfigure { fault: 1 })
+        ));
+        assert!(n.next_work().is_none());
+    }
+
+    #[test]
+    fn the_inbox_is_bounded() {
+        let mut n = Node::new(1, true);
+        for fault in 0..INBOX_LIMIT {
+            n.enqueue(Work::Reconfigure { fault }).unwrap();
+        }
+        assert!(n.enqueue(Work::Reconfigure { fault: 0 }).is_err());
+        assert!(n.enqueue(Work::Tick).is_ok());
+        assert_eq!(n.lose_memory().len(), INBOX_LIMIT);
+    }
+
+    #[test]
+    fn a_slow_clock_ticks_less_often() {
+        let mut n = Node::new(1, true);
+        n.permille = 500;
+        assert_eq!(n.tick_interval(), 2 * TICK);
+    }
+}
