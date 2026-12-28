@@ -1,6 +1,6 @@
 //! The scenario format is a contract with the web UI and with every permalink ever shared.
 use sb_raft::{Bug, BugSet};
-use sb_sim::{DiskCfg, Fault, FaultKind, Net, Scenario};
+use sb_sim::{DiskCfg, Fault, FaultKind, Net, Scenario, DEFAULT_MAX_BATCH};
 
 fn sample() -> Scenario {
     Scenario {
@@ -21,6 +21,7 @@ fn sample() -> Scenario {
             max_us: 900,
         },
         snapshot_every: 16,
+        max_batch: 8,
         bugs: vec!["stale-read".into()],
         faults: vec![
             Fault {
@@ -55,7 +56,7 @@ fn json_matches_the_documented_shape() {
     let expected = concat!(
         r#"{"seed":"18446744073709551615","nodes":3,"clients":2,"ops_per_client":10,"keys":2,"#,
         r#""horizon_ms":1500,"net":{"min_us":200,"max_us":5000,"drop_ppm":1000,"dup_ppm":500},"#,
-        r#""disk":{"min_us":100,"max_us":900},"snapshot_every":16,"bugs":["stale-read"],"faults":["#,
+        r#""disk":{"min_us":100,"max_us":900},"snapshot_every":16,"max_batch":8,"bugs":["stale-read"],"faults":["#,
         r#"{"at_us":120000,"dur_us":300000,"kind":"crash","node":2},"#,
         r#"{"at_us":5,"dur_us":6,"kind":"partition","group":[1,3]},"#,
         r#"{"at_us":7,"dur_us":8,"kind":"cut-link","from":1,"to":2},"#,
@@ -63,6 +64,11 @@ fn json_matches_the_documented_shape() {
     );
     assert_eq!(sample().to_json(), expected);
     assert_eq!(Scenario::from_json(expected).unwrap(), sample());
+
+    let old_link = expected.replace(r#","max_batch":8"#, "");
+    let defaulted = Scenario::from_json(&old_link).unwrap();
+    assert_eq!(defaulted.max_batch, DEFAULT_MAX_BATCH);
+    assert_eq!(defaulted.to_json(), old_link);
 }
 
 #[test]

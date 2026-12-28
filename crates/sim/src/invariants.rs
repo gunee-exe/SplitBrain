@@ -18,6 +18,12 @@ pub(crate) struct Finding {
 
 type Check = Result<(), Finding>;
 
+/// How far beyond every log seen so far an index may lie. Normally that is not at all, but a
+/// one-node cluster that loses power in mid-fsync may boot with a few entries whose creation was
+/// never observable. Anything further comes from a corrupted disk, and would have us allocate
+/// tables for it.
+const MAX_UNSEEN: usize = 100;
+
 /// A leader and the uncompacted part of its log.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LeaderLog<'a> {
@@ -32,8 +38,8 @@ impl LeaderLog<'_> {
     /// `None` if the entry was compacted away: it was applied then, and
     /// state-machine-safety vouches for it.
     fn holds(&self, index: Index, term: Term) -> Option<bool> {
-        let at = index.checked_sub(self.first_index)?;
-        Some(self.entries.get(at as usize).map(|e| e.term) == Some(term))
+        let at = usize::try_from(index.checked_sub(self.first_index)?).ok()?;
+        Some(self.entries.get(at).map(|e| e.term) == Some(term))
     }
 }
 
@@ -101,9 +107,26 @@ impl Invariants {
         })
     }
 
+    /// Rejects indexes that no log ever reached. Everything that sizes a table by an index, or
+    /// converts one to `usize` (32 bits in the browser), has to pass through here first.
+    fn check_plausible(&self, rule: Rule, node: NodeId, index: Index) -> Check {
+        let limit = (self.seen.len() + MAX_UNSEEN) as Index;
+        if (1..=limit).contains(&index) {
+            return Ok(());
+        }
+        Err(Finding {
+            rule,
+            detail: format!(
+                "node {node} claims to hold index {index}, but no log ever got beyond {}",
+                self.seen.len()
+            ),
+            nodes: vec![node],
+        })
+    }
+
     /// Everything committed in earlier terms must be in this leader's log.
     fn check_completeness(&self, leader: LeaderLog) -> Check {
-        let from = leader.first_index as usize - 1;
+        let from = usize::try_from(leader.first_index - 1).unwrap_or(usize::MAX);
         for (index, committed) in (leader.first_index..).zip(self.committed.iter().skip(from)) {
             if let Some(committed) = committed {
                 complete(leader, index, *committed)?;
@@ -115,6 +138,9 @@ impl Invariants {
     /// `node` replaced its log from `entries[0]` on. `prev_term` is the term of the entry
     /// before that.
     pub fn on_log_change(&mut self, node: NodeId, prev_term: Term, entries: &[Entry]) -> Check {
+        if let Some(last) = entries.last() {
+            self.check_plausible(Rule::LogMatching, node, last.index)?;
+        }
         let mut prev_term = prev_term;
         for entry in entries {
             let new = Seen {
@@ -159,6 +185,7 @@ impl Invariants {
         entry: &Entry,
         leaders: impl Iterator<Item = LeaderLog<'a>>,
     ) -> Check {
+        self.check_plausible(Rule::StateMachineSafety, node, entry.index)?;
         let payload = payload_fingerprint(&entry.payload);
         self.digest.mix(payload ^ node);
         let known = slot(&mut self.committed, entry.index);
@@ -195,6 +222,7 @@ impl Invariants {
         term: Term,
         state: Option<u64>,
     ) -> Check {
+        self.check_plausible(Rule::StateMachineSafety, node, index)?;
         let known = slot(&mut self.committed, index);
         match known {
             Some(old) if old.term != term => return Err(diverged(node, index, term, *old)),
@@ -263,7 +291,7 @@ fn distinct(nodes: &[NodeId]) -> Vec<NodeId> {
     nodes
 }
 
-/// The slot of a 1-based log index, growing the vector as needed.
+/// The slot of a plausible 1-based log index, growing the vector as needed.
 fn slot<T: Default>(slots: &mut Vec<T>, index: Index) -> &mut T {
     let at = index as usize - 1;
     if at >= slots.len() {
@@ -444,6 +472,25 @@ mod tests {
             Rule::StateMachineSafety,
             &[1, 3],
         );
+    }
+
+    #[test]
+    fn an_absurd_index_is_a_finding_and_not_an_allocation() {
+        for index in [0, 1 << 20, 1 << 33, u64::MAX] {
+            let mut inv = Invariants::default();
+            assert_breaks(
+                inv.on_snapshot(3, 1, index, 1, None),
+                Rule::StateMachineSafety,
+                &[3],
+            );
+            assert_breaks(
+                inv.on_log_change(3, 1, &[entry(1, index, "a")]),
+                Rule::LogMatching,
+                &[3],
+            );
+            let applied = inv.on_apply(3, 1, &entry(1, index, "a"), std::iter::empty());
+            assert_breaks(applied, Rule::StateMachineSafety, &[3]);
+        }
     }
 
     #[test]

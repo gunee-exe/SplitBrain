@@ -8,7 +8,7 @@ use crate::report::Rule;
 use crate::scenario::FaultKind;
 use crate::trace::TraceKind;
 use sb_raft::NodeId;
-use sb_replica::Input;
+use sb_replica::{Input, Replica};
 
 /// Operators poll at this interval until their membership change is accepted.
 const OPERATOR_INTERVAL: Micros = 25_000;
@@ -188,9 +188,9 @@ impl World<'_> {
         };
         let end = leader.last_index();
         for &id in &leader.membership().voters {
-            let node = &self.nodes[id as usize - 1];
-            let caught_up = node.replica().is_some_and(|r| {
-                r.applied() == end && r.raft().last_index() == end && node.syncing.is_none()
+            let caught_up = self.find_node(id).is_some_and(|node| {
+                let at_end = |r: &Replica<_>| r.applied() == end && r.raft().last_index() == end;
+                node.syncing.is_none() && node.replica().is_some_and(at_end)
             });
             if !caught_up {
                 return Some((format!("node {id} has not caught up"), vec![id]));

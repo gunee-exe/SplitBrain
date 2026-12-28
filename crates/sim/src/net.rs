@@ -55,9 +55,12 @@ impl Network {
 
     /// Decides what happens to the next message on this link.
     pub fn send(&mut self, from: Addr, to: Addr) -> Fate {
-        let link = from.slot() * self.slots + to.slot();
-        let dice = self.dice.sub(link as u64).sub(self.sent[link]);
-        self.sent[link] += 1;
+        let sent = &mut self.sent[from.slot() * self.slots + to.slot()];
+        // Both ends are hashed separately: `slots` depends on the number of clients, and
+        // removing a client must not touch the links of anybody else.
+        let link = self.dice.sub(from.slot() as u64).sub(to.slot() as u64);
+        let dice = link.sub(*sent);
+        *sent += 1;
         if dice.sub(0).chance_ppm(self.cfg.drop_ppm) {
             return Fate::default();
         }
@@ -125,13 +128,17 @@ mod tests {
     const N3: Addr = Addr::Node(3);
 
     fn net(drop_ppm: u32, dup_ppm: u32) -> Network {
+        with_clients(2, drop_ppm, dup_ppm)
+    }
+
+    fn with_clients(clients: u8, drop_ppm: u32, dup_ppm: u32) -> Network {
         let cfg = Net {
             min_us: 100,
             max_us: 200,
             drop_ppm,
             dup_ppm,
         };
-        Network::new(cfg, 1, 2)
+        Network::new(cfg, 1, clients)
     }
 
     #[test]
@@ -142,6 +149,17 @@ mod tests {
             busy.send(N2, N1);
             busy.send(Addr::Client(1), N2);
             assert_eq!(quiet.send(N1, N2), busy.send(N1, N2));
+        }
+    }
+
+    #[test]
+    fn a_message_keeps_its_fate_whatever_the_number_of_clients() {
+        let mut few = with_clients(1, 300_000, 300_000);
+        let mut many = with_clients(5, 300_000, 300_000);
+        for _ in 0..200 {
+            assert_eq!(few.send(N1, N2), many.send(N1, N2));
+            let client = Addr::Client(1);
+            assert_eq!(few.send(client, N2), many.send(client, N2));
         }
     }
 

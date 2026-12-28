@@ -2,9 +2,10 @@
 mod common;
 
 use common::*;
-use sb_raft::NodeId;
+use sb_raft::{Bug, BugSet, NodeId};
 use sb_sim::{
-    run, DiskCfg, DropReason, Fault, FaultKind, Net, NodeTrace, Report, Scenario, TraceKind,
+    run, DiskCfg, DropReason, Fault, FaultKind, Net, NodeTrace, Report, RunOpts, Scenario,
+    TraceKind,
 };
 
 const MS: u64 = 1_000;
@@ -29,6 +30,7 @@ fn calm() -> Scenario {
             max_us: 500,
         },
         snapshot_every: 0,
+        max_batch: 64,
         bugs: vec![],
         faults: vec![],
     }
@@ -215,5 +217,17 @@ fn degenerate_clusters_run() {
             report.stats.ops_ok,
             u64::from(clients) * u64::from(ops_per_client)
         );
+    }
+}
+
+/// A corrupted disk may claim anything. The simulator reports it, and does not believe it.
+#[test]
+fn garbage_from_a_disk_never_brings_the_simulator_down() {
+    let bugs: BugSet = Bug::ALL.iter().copied().collect();
+    let torn = BugSet::NONE.with(Bug::AcceptTornWrites);
+    for seed in 0..1_500 {
+        for bugs in [bugs, torn] {
+            run(&Scenario::generate(seed, bugs), &RunOpts::default());
+        }
     }
 }

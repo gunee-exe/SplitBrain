@@ -26,7 +26,9 @@ mod world;
 pub use disk::SimDisk;
 pub use generate::Profile;
 pub use report::{HistoryOp, Report, Rule, Stats, Violation};
-pub use scenario::{DiskCfg, Fault, FaultKind, InvalidScenario, Net, Scenario, MAX_NODES};
+pub use scenario::{
+    DiskCfg, Fault, FaultKind, InvalidScenario, Net, Scenario, DEFAULT_MAX_BATCH, MAX_NODES,
+};
 pub use trace::{DropReason, EntryLabel, LogDelta, NodeTrace, TraceEvent, TraceKind};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

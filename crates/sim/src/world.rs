@@ -196,6 +196,11 @@ impl<'a> World<'a> {
         &mut self.nodes[id as usize - 1]
     }
 
+    /// For ids that come out of a node's state. A corrupted disk can make up members.
+    fn find_node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
     fn dice(&self, purpose: Purpose) -> Dice {
         Dice::new(self.scenario.seed, purpose)
     }
@@ -225,7 +230,7 @@ impl<'a> World<'a> {
                 },
                 election_ticks: 10,
                 heartbeat_ticks: 2,
-                max_batch: 64,
+                max_batch: self.scenario.max_batch.into(),
                 // Keyed by time rather than by boot count, so that removing an earlier crash
                 // does not change how this boot behaves.
                 seed: self.dice(Purpose::Raft).sub(id).sub(now).value(),
@@ -407,7 +412,9 @@ impl<'a> World<'a> {
         for (to, msg) in out.messages {
             self.rec.stats.messages += 1;
             self.rec.mix([id, to, message_fingerprint(&msg)]);
-            self.send(Addr::Node(id), Addr::Node(to), Body::Raft(msg));
+            if self.find_node(to).is_some() {
+                self.send(Addr::Node(id), Addr::Node(to), Body::Raft(msg));
+            }
         }
         for (req, result) in out.replies {
             if req & OPERATOR != 0 {

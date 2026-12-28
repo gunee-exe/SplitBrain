@@ -38,6 +38,7 @@ pub struct Profile {
     dup_ppm: &'static [u32],
     disk_max_us: &'static [u32],
     snapshot_every: &'static [u64],
+    max_batch: &'static [u16],
     crash: Rate,
     partition: Rate,
     cut_link: Rate,
@@ -46,8 +47,9 @@ pub struct Profile {
     slow: Rate,
     add_node: Rate,
     remove_node: Rate,
-    /// Cuts off one random node after the other, with short breaks: a leader rarely lasts.
-    rolling_isolation: Rate,
+    /// One random partition right after the other: leaders come and go, and sides that never
+    /// talked to each other suddenly do.
+    shifting_partition: Rate,
 }
 
 impl Profile {
@@ -63,6 +65,7 @@ impl Profile {
         dup_ppm: &[0, 0, 5_000, 50_000],
         disk_max_us: &[200, 1_000, 5_000, 20_000],
         snapshot_every: &[0, 4, 10, 30],
+        max_batch: &[1, 2, 4, 64, 64, 64],
         crash: rate(60, 5, (10, 500)),
         partition: rate(50, 4, (50, 700)),
         cut_link: rate(25, 4, (50, 700)),
@@ -71,7 +74,7 @@ impl Profile {
         slow: rate(20, 2, (100, 800)),
         add_node: rate(20, 2, (100, 800)),
         remove_node: rate(20, 2, (100, 800)),
-        rolling_isolation: rate(10, 10, (50, 400)),
+        shifting_partition: rate(10, 10, (50, 400)),
     };
 
     /// The generic profile, bent towards what the given bugs need. The hints only change how
@@ -159,6 +162,7 @@ impl Scenario {
                 max_us: disk_max_us,
             },
             snapshot_every: dice.sub(10).pick(profile.snapshot_every),
+            max_batch: dice.sub(12).pick(profile.max_batch),
             bugs: bugs.iter().map(|b| b.name().to_owned()).collect(),
             faults: draw_faults(dice.sub(11), profile, nodes, horizon_ms * 1_000),
         }
@@ -213,15 +217,19 @@ fn draw_faults(dice: Dice, profile: &Profile, nodes: u8, horizon_us: u64) -> Vec
             });
         }
     }
-    let rolling = dice.sub(kinds.len() as u64);
-    if rolling.sub(0).percent(profile.rolling_isolation.percent) {
-        faults.extend(isolate_in_turn(rolling, profile.rolling_isolation, nodes));
+    let shifting = dice.sub(kinds.len() as u64);
+    if shifting.sub(0).percent(profile.shifting_partition.percent) {
+        faults.extend(shift_partitions(
+            shifting,
+            profile.shifting_partition,
+            nodes,
+        ));
     }
     faults.sort_by_key(|f| f.at_us);
     faults
 }
 
-fn isolate_in_turn(dice: Dice, rate: Rate, nodes: u8) -> impl Iterator<Item = Fault> {
+fn shift_partitions(dice: Dice, rate: Rate, nodes: u8) -> impl Iterator<Item = Fault> {
     let (lo, hi) = (rate.dur_ms.0 * 1_000, rate.dur_ms.1 * 1_000);
     let mut at_us = dice.sub(1).between(0, hi);
     (0..rate.max_count).map(move |i| {
@@ -230,10 +238,10 @@ fn isolate_in_turn(dice: Dice, rate: Rate, nodes: u8) -> impl Iterator<Item = Fa
             at_us,
             dur_us: dice.sub(0).between(lo, hi),
             kind: FaultKind::Partition {
-                group: vec![node(dice.sub(1), nodes)],
+                group: minority(dice.sub(1), nodes),
             },
         };
-        at_us += fault.dur_us + dice.sub(2).between(0, lo);
+        at_us += fault.dur_us;
         fault
     })
 }

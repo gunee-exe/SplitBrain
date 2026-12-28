@@ -23,6 +23,12 @@ pub struct Scenario {
     pub disk: DiskCfg,
     /// Applied entries between snapshots; 0 = never.
     pub snapshot_every: u64,
+    /// Most log entries the leader puts into one message.
+    #[serde(
+        default = "default_max_batch",
+        skip_serializing_if = "is_default_max_batch"
+    )]
+    pub max_batch: u16,
     /// Names from [`Bug::name`].
     pub bugs: Vec<String>,
     pub faults: Vec<Fault>,
@@ -76,6 +82,17 @@ pub enum FaultKind {
     RemoveNode { node: u8 },
 }
 
+/// Left out of the JSON when unremarkable, which keeps permalinks short.
+pub const DEFAULT_MAX_BATCH: u16 = 64;
+
+fn default_max_batch() -> u16 {
+    DEFAULT_MAX_BATCH
+}
+
+fn is_default_max_batch(value: &u16) -> bool {
+    *value == DEFAULT_MAX_BATCH
+}
+
 /// Why a scenario cannot be run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidScenario(String);
@@ -112,6 +129,7 @@ impl Scenario {
         limit("clients", self.clients.into(), 0, 32)?;
         limit("ops_per_client", self.ops_per_client.into(), 0, 1_000)?;
         limit("keys", self.keys.into(), 1, 64)?;
+        limit("max_batch", self.max_batch.into(), 1, 1_024)?;
         limit("horizon_ms", self.horizon_ms.into(), 1, 120_000)?;
         limit("faults", self.faults.len() as u64, 0, 1_000)?;
         limit("net.max_us", self.net.max_us.into(), 1, 10_000_000)?;
@@ -173,6 +191,8 @@ struct Unchecked {
     net: Net,
     disk: DiskCfg,
     snapshot_every: u64,
+    #[serde(default = "default_max_batch")]
+    max_batch: u16,
     bugs: Vec<String>,
     faults: Vec<Fault>,
 }
@@ -191,6 +211,7 @@ impl TryFrom<Unchecked> for Scenario {
             net: raw.net,
             disk: raw.disk,
             snapshot_every: raw.snapshot_every,
+            max_batch: raw.max_batch,
             bugs: raw.bugs,
             faults: raw.faults,
         };
