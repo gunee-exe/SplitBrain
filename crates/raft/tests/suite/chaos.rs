@@ -27,10 +27,13 @@ impl Rng {
     }
 }
 
-/// Which faults a seed uses and how often. Leaving some out entirely ("swarm testing") reaches
-/// deeper states than always mixing everything.
+/// Which faults a seed uses and how often: percent of messages for loss and duplication, events
+/// per thousand steps for the rest. Leaving some out entirely ("swarm testing") reaches deeper
+/// states than always mixing everything.
 struct Weather {
     loss: u64,
+    /// Messages delivered at a time: the fewer, the longer a round trip takes in ticks.
+    bandwidth: u64,
     duplication: u64,
     crashes: u64,
     partitions: u64,
@@ -40,6 +43,7 @@ struct Weather {
 
 impl Weather {
     fn new(rng: &mut Rng) -> Weather {
+        let bandwidth = 1 + rng.below(3);
         let mut rate = |max| {
             if rng.percent(60) {
                 1 + rng.below(max)
@@ -49,8 +53,9 @@ impl Weather {
         };
         Weather {
             loss: rate(20),
+            bandwidth,
             duplication: rate(20),
-            crashes: rate(12),
+            crashes: rate(20),
             partitions: rate(8),
             compactions: rate(12),
             reconfigs: rate(10),
@@ -58,14 +63,14 @@ impl Weather {
     }
 }
 
-const STEPS: u32 = 1500;
-const SERVERS: NodeId = 6;
+const STEPS: u32 = 2500;
 
 fn run(seed: u64, bugs: BugSet) -> Cluster {
     let mut rng = Rng(seed);
     let voters = 1 + rng.below(5);
+    let servers = voters + rng.below(3);
     let max_batch = 1 + rng.below(8) as usize;
-    let mut c = Cluster::from_disks((1..=SERVERS).map(|id| {
+    let mut c = Cluster::from_disks((1..=servers).map(|id| {
         let initial = if id <= voters {
             members(1..=voters)
         } else {
@@ -101,24 +106,45 @@ fn up(c: &Cluster) -> Vec<NodeId> {
 }
 
 fn disturb(c: &mut Cluster, rng: &mut Rng, weather: &Weather) {
-    // Rates are per thousand steps times ten, so that a seed sees a handful of each.
-    if rng.below(1000) < weather.crashes {
-        // Half of the time it is the leader: those crashes are the interesting ones.
-        let victim = c
-            .leader()
+    // Trouble likes the moments when a leader has not committed in its term yet, or has a
+    // membership change under way.
+    let leader = c.leader();
+    let fresh = leader.filter(|id| {
+        let raft = c.raft(*id);
+        raft.term_at(raft.commit_index()) != Some(raft.term())
+    });
+    let changing = leader.is_some_and(|id| {
+        let raft = c.raft(id);
+        raft.membership_at(raft.commit_index()) != *raft.membership()
+    });
+    let stress = if fresh.is_some() || changing { 5 } else { 1 };
+    if rng.below(1000) < stress * weather.crashes {
+        let victim = leader
             .filter(|_| rng.percent(50))
             .unwrap_or_else(|| rng.pick(&c.ids()));
+        if rng.percent(50) {
+            // Its connections die with it, and what was in their buffers.
+            c.wire.retain(|packet| packet.from != victim);
+        }
         if rng.percent(50) {
             c.crash(victim);
         } else {
             c.restart(victim);
         }
     }
-    if !c.down.is_empty() && rng.below(1000) < 15 {
-        let id = rng.pick(&Vec::from_iter(c.down.iter().copied()));
-        c.restart(id);
+    if let Some(id) = fresh.filter(|_| rng.below(1000) < 10 * weather.reconfigs) {
+        reconfigure(c, rng, id);
     }
-    if rng.below(1000) < weather.partitions {
+    if !c.down.is_empty() && rng.below(1000) < 10 {
+        let id = rng.pick(&Vec::from_iter(c.down.iter().copied()));
+        if rng.percent(50) {
+            c.restart(id);
+        } else {
+            // It was only paused, and carries on without knowing that time has passed.
+            c.down.remove(&id);
+        }
+    }
+    if rng.below(1000) < stress * weather.partitions {
         let side = rng.next();
         for a in c.ids() {
             for b in c.ids() {
@@ -147,26 +173,21 @@ fn work(c: &mut Cluster, rng: &mut Rng, weather: &Weather, ctx: u32) {
     let anyone = rng.pick(&alive);
     let target = c.leader().filter(|_| rng.percent(70)).unwrap_or(anyone);
     match rng.below(100) {
-        0..=4 => drop(c.propose(target, &format!("{ctx}"))),
-        5..=8 => drop(c.read(target, u64::from(ctx))),
+        0..=4 => _ = c.propose(target, &format!("{ctx}")),
+        5..=8 => _ = c.read(target, u64::from(ctx)),
         9 if rng.percent(10 * weather.reconfigs) => {
-            let mut voters = c.raft(target).membership().voters.clone();
-            let server = 1 + rng.below(SERVERS);
-            if !voters.remove(&server) {
-                voters.insert(server);
-            }
-            drop(c.propose_config(target, voters));
+            reconfigure(c, rng, target);
         }
-        10..=24 => c.tick(anyone),
-        25..=26 if weather.crashes > 0 => {
+        10..=39 => c.tick(anyone),
+        40..=41 if weather.crashes > 0 => {
             // Crash inside the Ready contract: before the fsync, or after it but before sending.
             let raft = &mut c.hosts.get_mut(&anyone).unwrap().raft;
             if raft.role() == Role::Leader {
-                drop(raft.propose(b"doomed".to_vec()));
+                _ = raft.propose(b"doomed".to_vec());
             } else {
                 raft.tick();
             }
-            if rng.percent(10) {
+            if rng.percent(25) {
                 if rng.percent(50) {
                     c.process_ready(anyone, false);
                 }
@@ -175,8 +196,17 @@ fn work(c: &mut Cluster, rng: &mut Rng, weather: &Weather, ctx: u32) {
                 c.process_ready(anyone, true);
             }
         }
-        _ => deliver(c, rng, weather),
+        _ => (0..weather.bandwidth).for_each(|_| deliver(c, rng, weather)),
     }
+}
+
+fn reconfigure(c: &mut Cluster, rng: &mut Rng, id: NodeId) {
+    let mut voters = c.raft(id).membership().voters.clone();
+    let server = rng.pick(&c.ids());
+    if !voters.remove(&server) {
+        voters.insert(server);
+    }
+    _ = c.propose_config(id, voters);
 }
 
 fn deliver(c: &mut Cluster, rng: &mut Rng, weather: &Weather) {
@@ -244,7 +274,7 @@ fn correct_mode_survives_every_seed() {
     }
     // Guard against a harness that is safe because nothing happens.
     println!("{entries} entries, {reads} reads, up to term {terms}, {snapshots} snapshots");
-    assert!(entries > 10 * seeds() && reads as u64 > seeds() && terms > 5 && snapshots > 100);
+    assert!(entries > 10 * seeds() && reads as u64 > seeds() && terms > 10 && snapshots > 100);
 }
 
 #[test]
@@ -272,10 +302,14 @@ fn random_schedules_expose_every_bug_of_the_core() {
         Bug::ReadBeforeNoop,
         Bug::EarlyReconfig,
     ];
+    let mut missed = Vec::new();
     for bug in core {
         let bugs = BugSet::NONE.with(bug);
-        let found = (0..60_000).find_map(|seed| Some((seed, run(seed, bugs).ledger.violation?)));
-        let (seed, violation) = found.unwrap_or_else(|| panic!("{} never bites", bug.name()));
-        println!("{:<18} seed {seed:>5}  {violation}", bug.name());
+        let found = (0..200_000).find_map(|seed| Some((seed, run(seed, bugs).ledger.violation?)));
+        match found {
+            Some((seed, violation)) => println!("{:<18} seed {seed:>5}  {violation}", bug.name()),
+            None => missed.push(bug.name()),
+        }
     }
+    assert!(missed.is_empty(), "never bit: {missed:?}");
 }

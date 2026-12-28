@@ -185,17 +185,21 @@ fn proposals_made_together_travel_together_and_are_pipelined() {
         })
         .collect()
     };
-    let ready = drive(raft, |r| (0..10).for_each(|_| drop(r.propose(vec![]))));
+    let ready = drive(raft, |r| {
+        (0..10).for_each(|_| assert!(r.propose(vec![]).is_ok()))
+    });
     assert_eq!(batches(&ready), [4, 4, 2]);
     // The next one does not wait for acknowledgements.
-    let ready = drive(raft, |r| drop(r.propose(vec![])));
+    let ready = drive(raft, |r| assert!(r.propose(vec![]).is_ok()));
     assert_eq!(batches(&ready), [1]);
     assert_eq!(
         (raft.match_index(2), raft.next_index(2)),
         (Some(1), Some(13))
     );
     // But an unresponsive follower is not fed without bound.
-    let ready = drive(raft, |r| (0..1000).for_each(|_| drop(r.propose(vec![]))));
+    let ready = drive(raft, |r| {
+        (0..1000).for_each(|_| assert!(r.propose(vec![]).is_ok()))
+    });
     assert!(batches(&ready).len() < 20);
 }
 

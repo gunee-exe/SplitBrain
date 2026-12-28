@@ -50,16 +50,41 @@ pub struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Message {
     /// `pre = true` is a pre-vote: `term` is the term the sender *would* campaign in.
-    Vote { term: Term, last_index: Index, last_term: Term, pre: bool },
-    VoteReply { term: Term, granted: bool, pre: bool },
+    Vote {
+        term: Term,
+        last_index: Index,
+        last_term: Term,
+        pre: bool,
+    },
+    VoteReply {
+        term: Term,
+        granted: bool,
+        pre: bool,
+    },
     /// `seq` is a leader-local monotonically increasing round number, echoed in the reply;
     /// it is what ReadIndex uses to confirm leadership.
-    Append { term: Term, prev_index: Index, prev_term: Term, entries: Vec<Entry>, commit: Index, seq: u64 },
+    Append {
+        term: Term,
+        prev_index: Index,
+        prev_term: Term,
+        entries: Vec<Entry>,
+        commit: Index,
+        seq: u64,
+    },
     /// On success `match_index` is the last index known to match; on failure it is a
     /// back-tracking hint (the leader should retry from at most `match_index + 1`).
-    AppendReply { term: Term, success: bool, match_index: Index, seq: u64 },
+    AppendReply {
+        term: Term,
+        success: bool,
+        match_index: Index,
+        seq: u64,
+    },
     /// Answered with an `AppendReply`.
-    InstallSnapshot { term: Term, snapshot: Snapshot, seq: u64 },
+    InstallSnapshot {
+        term: Term,
+        snapshot: Snapshot,
+        seq: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,7 +133,9 @@ pub struct ReadReady {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProposeError {
-    NotLeader { hint: Option<NodeId> },
+    NotLeader {
+        hint: Option<NodeId>,
+    },
     /// A membership change is in flight, or the leader has not committed in its term yet.
     ConfigInFlight,
     /// The change touches more than one server or would empty the cluster.

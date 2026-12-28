@@ -57,16 +57,46 @@ fn a_lost_snapshot_is_sent_again_but_not_with_every_heartbeat() {
     let mut sent = 0;
     for _ in 0..3 * ELECTION_TICKS {
         c.tick(1);
-        let before = c.wire.len();
-        c.wire
-            .retain(|p| !matches!(p.msg, Message::InstallSnapshot { .. }));
-        sent += before - c.wire.len();
-        c.settle();
-        sent += c.wire.len();
+        while let Some(packet) = c.wire.pop() {
+            if matches!(packet.msg, Message::InstallSnapshot { .. }) {
+                sent += 1;
+            } else {
+                c.step(packet);
+            }
+        }
     }
     assert!((1..=4).contains(&sent), "sent {sent} times");
     c.run(2 * ELECTION_TICKS);
     assert_eq!(c.hosts[&3].applied, 2);
+}
+
+#[test]
+fn a_snapshot_gets_through_when_the_round_trip_exceeds_the_resend_interval() {
+    const DELAY: usize = 8;
+    let mut c = Cluster::new(3);
+    c.elect(1);
+    c.isolate(3);
+    c.propose(1, "x").unwrap();
+    c.settle();
+    c.compact(1);
+    c.crash(2);
+    c.heal();
+    let mut pipe: std::collections::VecDeque<Vec<Packet>> = vec![vec![]; DELAY].into();
+    for _ in 0..10 * ELECTION_TICKS {
+        c.tick(1);
+        pipe.push_back(std::mem::take(&mut c.wire));
+        for packet in pipe.pop_front().unwrap() {
+            if c.passes(&packet) {
+                c.step(packet);
+            }
+        }
+    }
+    assert_eq!(c.hosts[&3].applied, 2);
+    assert_eq!(
+        c.raft(1).match_index(3),
+        Some(2),
+        "the leader must notice, too"
+    );
 }
 
 #[test]
