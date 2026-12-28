@@ -1,0 +1,64 @@
+# sb-server
+
+The simulated replica as a real key-value store: TCP, files, fsync, nothing but `std`.
+
+```sh
+cargo build --release -p sb-server
+P=1=127.0.0.1:7001,2=127.0.0.1:7002,3=127.0.0.1:7003
+for i in 1 2 3; do target/release/sb-server --id $i --listen 127.0.0.1:700$i --peers $P --data /tmp/sb/$i & done
+
+target/release/sb-client --peers $P put greeting hello
+target/release/sb-client --peers $P get greeting
+target/release/sb-client --peers $P status
+target/release/sb-client --peers $P bench --clients 16 --seconds 5
+```
+
+**There is no authentication and no encryption.** Whoever reaches the port owns the data. Servers
+listen on localhost by default; between machines, use a private network or a tunnel.
+
+## Growing, shrinking, replacing
+
+```sh
+target/release/sb-server --id 4 --listen 127.0.0.1:7004 --peers $P --data /tmp/sb/4 --join &
+target/release/sb-client --peers $P add 4
+target/release/sb-client --peers $P,4=127.0.0.1:7004 remove 1
+```
+
+- The new server contacts the others, which is how they learn its address. Until one of them has
+  heard from it, `add` is refused.
+- `--peers` decides who founds the cluster on the very first start only. After that the data
+  directory knows, and the flag is just a list of addresses.
+- A server whose disk is lost has forgotten its votes. Do not bring it back under its old number:
+  remove it, and add a new one with a new number.
+
+## Stopping
+
+Kill it, in any way. There is no shutdown procedure, and recovery is the ordinary way to start.
+The server also stops by itself when a write or an fsync fails, since after that nobody knows what
+is on the disk.
+
+## Testing
+
+`cargo test -p sb-server` takes about a minute. `tests/chaos` runs clusters of three and five
+processes, kills them with SIGKILL, cuts and delays connections and changes the membership, while
+clients record what they were told. The checker then has to find an order that explains it all. The
+same test with a server that applies retries twice (`--bug no-dedup`) has to fail.
+
+```sh
+SB_CHAOS_SECONDS=300 SB_CHAOS_SEED=7 cargo test -p sb-server --test chaos -- --nocapture under_fire
+```
+
+What this does **not** show is that fsync is called in the right places. A killed process leaves
+its writes in the page cache, where the next one finds them, so even a server that never syncs
+passes. Power loss with lost and torn writes is what the simulator is for (`sb-storage` and
+`sb-replica` test it as well).
+
+## Known limits
+
+- A snapshot is one message of at most 256 MiB. A server that has fallen behind the log of a
+  larger store cannot catch up. Requests are limited to 1 MiB.
+- Snapshots are taken on the thread that does everything else, so a large store pauses for them.
+- Client sessions never expire. Every client id ever used, one per run of `sb-client`, costs some
+  memory on every server.
+- A connection whose other end vanished without closing it is noticed only when TCP gives up on
+  it or the other end returns.

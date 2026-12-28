@@ -104,7 +104,14 @@ impl Node {
     fn accept(&mut self, event: Event, outbox: &mut Outbox) -> io::Result<()> {
         match event {
             Event::Peer { from, msg } => self.feed(Input::Peer { from, msg }, outbox),
-            Event::Introduce { id, address } => self.links.introduce(id, address),
+            Event::Introduce { id, address } => {
+                // It will try again. Only a failing disk is worth dying for.
+                if let Err(e) = self.links.introduce(id, address) {
+                    self.log
+                        .line(format_args!("cannot open a link to server {id}: {e}"));
+                }
+                Ok(())
+            }
             Event::Call { call, reply_to } => match call {
                 Call::Execute(cmd) => {
                     let req = self.wait(reply_to);

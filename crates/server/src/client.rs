@@ -20,7 +20,7 @@ const MAX_PAUSE: Duration = Duration::from_millis(100);
 pub struct Timeouts {
     /// For one server to answer, before another is tried.
     pub attempt: Duration,
-    /// For the whole call, all attempts included.
+    /// For the whole call. No attempt starts after it, but the last one may outlast it.
     pub total: Duration,
 }
 

@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+/// Beyond this many connections clients are turned away. Peers never are, or a crowd of clients
+/// could keep the cluster from healing.
 const MAX_CONNECTIONS: usize = 1024;
 /// For the handshake, and for a client to take the next piece of a response.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -83,12 +85,8 @@ impl Acceptor {
 
     fn serve(&self, stream: TcpStream) {
         let stream = Arc::new(stream);
-        let others = self.connections.fetch_add(1, Ordering::Relaxed);
-        let result = if others < MAX_CONNECTIONS {
-            self.converse(&stream)
-        } else {
-            Err(io::Error::other("too many connections"))
-        };
+        self.connections.fetch_add(1, Ordering::Relaxed);
+        let result = self.converse(&stream);
         self.connections.fetch_sub(1, Ordering::Relaxed);
         // Also ends the writer thread, if it is busy with this socket.
         let _ = stream.shutdown(Shutdown::Both);
@@ -145,6 +143,9 @@ impl Acceptor {
             )),
             Hello::Peer { from, .. } if *from == self.id => {
                 Err(format!("another server claims to be server {from}"))
+            }
+            Hello::Client if self.connections.load(Ordering::Relaxed) > MAX_CONNECTIONS => {
+                Err("too many connections".to_owned())
             }
             _ => Ok(()),
         }

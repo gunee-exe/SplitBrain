@@ -6,7 +6,6 @@ use crate::identity::Identity;
 use crate::link::Links;
 use crate::log::Log;
 use crate::node::{Event, Node};
-use sb_raft::Bug;
 use sb_replica::{Replica, ReplicaConfig};
 use std::hash::{BuildHasher, RandomState};
 use std::io;
@@ -35,7 +34,6 @@ impl Server {
     pub fn start(args: &ServerArgs) -> io::Result<Server> {
         let log = Log::new(args.id);
         for bug in args.bugs.iter() {
-            let bug: Bug = bug;
             log.line(format_args!("DELIBERATELY BROKEN: {}", bug.name()));
         }
 
@@ -59,9 +57,8 @@ impl Server {
         };
         let replica = Replica::open(config, disk)?;
         log.line(format_args!(
-            "recovered: term {}, log {}..={}, snapshot at {}",
+            "recovered: term {}, log up to {}, snapshot at {}",
             replica.raft().term(),
-            replica.raft().first_index(),
             replica.raft().last_index(),
             replica.snapshot_index()
         ));
