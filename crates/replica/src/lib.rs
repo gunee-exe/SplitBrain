@@ -119,6 +119,7 @@ impl<D: Disk> Replica<D> {
     /// Processes one input to completion. Disk writes are issued but not synced.
     pub fn handle(&mut self, input: Input) -> io::Result<Output> {
         let mut out = Output::default();
+        let last_index = self.raft.last_index();
         match input {
             Input::Tick => self.raft.tick(),
             Input::Peer { from, msg } => self.raft.step(from, msg),
@@ -131,6 +132,11 @@ impl<D: Disk> Replica<D> {
         while self.raft.has_ready() {
             let ready = self.raft.ready();
             self.carry_out(ready, &mut out)?;
+        }
+        if self.raft.last_index() < last_index {
+            // Raft hands over entries, not truncations. It never needs to cut its log without
+            // appending something else, but one of the bugs does.
+            note_log_change(&mut out, self.raft.last_index() + 1);
         }
         self.maybe_snapshot(&mut out)?;
         if self.bugs.has(Bug::SkipFsync) {

@@ -3,7 +3,7 @@ mod common;
 
 use common::*;
 use sb_kv::Reply;
-use sb_raft::{Bug, BugSet, Membership, Role};
+use sb_raft::{Bug, BugSet, Membership, Message, Role};
 use sb_replica::{ClientResult, Input, Replica};
 use sb_storage::MemDisk;
 
@@ -141,4 +141,25 @@ fn membership_changes_are_answered_when_committed() {
     assert_eq!(reconfig(2, voters(&rest)), done());
     assert_eq!(c.replica(leader).raft().membership(), &voters(&rest));
     assert_eq!(c.replica(leader).raft().role(), Role::Leader);
+}
+
+#[test]
+fn a_log_that_only_shrinks_is_reported() {
+    let mut c = Cluster::new(3, BugSet::NONE.with(Bug::TruncateAlways), 0);
+    let leader = c.elect();
+    c.request(leader, 1, append(1, 1, "a"));
+    let follower = c.replica(leader % 3 + 1);
+    let last = follower.raft().last_index();
+    // A delayed heartbeat from before the write.
+    let msg = Message::Append {
+        term: follower.raft().term(),
+        prev_index: follower.raft().commit_index(),
+        prev_term: follower.raft().term(),
+        entries: Vec::new(),
+        commit: 0,
+        seq: 0,
+    };
+    let out = follower.handle(Input::Peer { from: leader, msg }).unwrap();
+    assert!(follower.raft().last_index() < last);
+    assert_eq!(out.log_changed_from, Some(follower.raft().last_index() + 1));
 }
