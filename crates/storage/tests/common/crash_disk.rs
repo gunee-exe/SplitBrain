@@ -60,7 +60,7 @@ impl CrashDisk {
         }
         for (dirty, options) in &fates {
             let corrupted: Vec<Fate> = options.iter().flat_map(corruptions).collect();
-            let mut some = product(&[self.durable.clone()], dirty, &corrupted);
+            let mut some = product(std::slice::from_ref(&self.durable), dirty, &corrupted);
             for (other, options) in fates.iter().filter(|(name, _)| name != dirty) {
                 let (first, last) = (&options[0], &options[options.len() - 1]);
                 let mut corners = vec![first.clone(), last.clone()];
@@ -196,6 +196,10 @@ impl Disk for CrashDisk {
 
     fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
         let ops = self.volatile.entry(file.to_owned()).or_default();
+        assert!(
+            ops.iter().all(|op| matches!(op, Op::Append(_))),
+            "{file}: the contract does not order an append after an unsynced cut or deletion"
+        );
         ops.push(Op::Append(bytes.to_vec()));
         Ok(())
     }

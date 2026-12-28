@@ -142,9 +142,15 @@ fn power_failure_at_every_operation_with_every_surviving_prefix() {
             |e| e.index + 1,
         );
         let more = Step::Append(Some(hard(9, Some(9))), entries(9, next, "!"));
-        more.run(&mut wal, &mut disk).unwrap();
-        disk.sync().unwrap();
-        assert_eq!(reopen(disk.disk.lose_everything()), more.apply(&found));
+        let compact = Step::Snapshot(snapshot(next, 9), hard(9, Some(9)), vec![]);
+        let mut expected = found;
+        for step in [more, compact] {
+            step.run(&mut wal, &mut disk).unwrap();
+            disk.sync().unwrap();
+            wal.on_synced(&mut disk).unwrap();
+            expected = step.apply(&expected);
+            assert_eq!(reopen(disk.disk.lose_everything()), expected);
+        }
     }
     println!("{second_crashes} crashes during recovery");
 }

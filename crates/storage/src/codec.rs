@@ -111,28 +111,28 @@ fn entry(r: &mut Reader) -> Result<Entry> {
     })
 }
 
-fn put_entries(w: &mut Writer, entries: &[Entry]) {
+pub(crate) fn put_entries(w: &mut Writer, entries: &[Entry]) {
     w.count(entries.len());
     for entry in entries {
         put_entry(w, entry);
     }
 }
 
-fn entries(r: &mut Reader) -> Result<Vec<Entry>> {
+pub(crate) fn entries(r: &mut Reader) -> Result<Vec<Entry>> {
     /// Term, index and payload tag.
     const MIN_ENTRY: usize = 17;
     let n = r.count(MIN_ENTRY)?;
     (0..n).map(|_| entry(r)).collect()
 }
 
-fn put_snapshot(w: &mut Writer, snapshot: &Snapshot) {
+pub(crate) fn put_snapshot(w: &mut Writer, snapshot: &Snapshot) {
     w.u64(snapshot.meta.last_index);
     w.u64(snapshot.meta.last_term);
     put_membership(w, &snapshot.meta.membership);
     w.bytes(&snapshot.data);
 }
 
-fn snapshot(r: &mut Reader) -> Result<Snapshot> {
+pub(crate) fn snapshot(r: &mut Reader) -> Result<Snapshot> {
     Ok(Snapshot {
         meta: SnapshotMeta {
             last_index: r.u64()?,

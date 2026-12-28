@@ -10,8 +10,8 @@ use std::io::{self, ErrorKind};
 
 const FIRST: &str = "wal-0000000000000001";
 const SECOND: &str = "wal-0000000000000002";
-/// Size of a barrier record: frame header, kind, two offsets.
-const BARRIER: usize = 8 + 1 + 16;
+/// Size of a barrier record: frame header, kind, its own offset.
+const BARRIER: usize = 8 + 1 + 8;
 
 fn open(disk: &mut MemDisk) -> io::Result<(Wal, Restored)> {
     Wal::open(disk, BugSet::NONE)
@@ -138,6 +138,37 @@ fn an_empty_write_leaves_no_trace() {
     assert_eq!(size(&disk, FIRST), before);
 }
 
+/// Data written by one build must be readable by the next.
+#[test]
+fn the_file_format_is_pinned() {
+    let mut disk = MemDisk::default();
+    let (mut wal, _) = open(&mut disk).unwrap();
+    wal.append(&mut disk, Some(hard(2, Some(7))), &entries(2, 1, "a"))
+        .unwrap();
+    #[rustfmt::skip]
+    let checkpoint = [
+        1, 1,                       // kind, version
+        1, 0, 0, 0, 0, 0, 0, 0,     // segment
+        0, 0, 0, 0, 0, 0, 0, 0, 0,  // term 0, no vote
+        0,                          // no snapshot
+        0, 0, 0, 0,                 // no entries
+    ];
+    let barrier = [3, 32, 0, 0, 0, 0, 0, 0, 0]; // kind, own offset
+    #[rustfmt::skip]
+    let batch = [
+        2,                          // kind
+        1,                          // hard state follows
+        2, 0, 0, 0, 0, 0, 0, 0,     // term
+        1, 7, 0, 0, 0, 0, 0, 0, 0,  // vote
+        1, 0, 0, 0,                 // one entry
+        2, 0, 0, 0, 0, 0, 0, 0,     // term
+        1, 0, 0, 0, 0, 0, 0, 0,     // index
+        1, 1, 0, 0, 0, b'a',        // command
+    ];
+    let expected = [frame(&checkpoint), frame(&barrier), frame(&batch)].concat();
+    assert_eq!(disk.read(FIRST).unwrap(), expected);
+}
+
 // Damage ---------------------------------------------------------------------------------------
 
 #[test]
@@ -239,7 +270,6 @@ fn a_torn_first_segment_is_a_fresh_node_only_if_it_never_held_anything() {
 fn a_barrier_forged_inside_a_command_is_not_believed() {
     let mut barrier = vec![3];
     barrier.extend(1000_u64.to_le_bytes()); // claims to sit at offset 1000
-    barrier.extend(999_u64.to_le_bytes()); // and vouches for the 999 bytes before it
     let mut disk = three_batches();
     let end = size(&disk, FIRST);
     let (mut wal, _) = open(&mut disk).unwrap();
@@ -285,6 +315,11 @@ fn arbitrary_payloads_with_valid_checksums_never_panic() {
     .unwrap();
     let bytes = disk.read(SECOND).unwrap();
     let mut rng = Rng::new(3);
+    let last_possible = Entry {
+        term: u64::MAX,
+        index: u64::MAX,
+        payload: Payload::Noop,
+    };
     for at in 8..bytes.len() {
         for byte in [0, 1, 0x7f, 0xff, rng.next() as u8] {
             let mut payload = bytes[8..].to_vec();
@@ -293,7 +328,8 @@ fn arbitrary_payloads_with_valid_checksums_never_panic() {
             disk.append(SECOND, &frame(&payload)).unwrap();
             for bugs in [BugSet::NONE, BugSet::NONE.with(Bug::AcceptTornWrites)] {
                 if let Ok((mut wal, _)) = Wal::open(&mut disk.clone(), bugs) {
-                    let _ = wal.append(&mut disk.clone(), None, &entries(3, u64::MAX, "z"));
+                    let entries = std::slice::from_ref(&last_possible);
+                    let _ = wal.append(&mut disk.clone(), None, entries);
                 }
             }
         }
