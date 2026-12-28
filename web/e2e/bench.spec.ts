@@ -91,28 +91,50 @@ test('stays fluid with 50,000 events', async ({ page }) => {
   expect(ms[45]).toBeLessThan(34);
 });
 
-test('the single file makes no requests and runs in a strict sandbox without workers', async ({ page }) => {
+/** Serves the single file with no workers, no network and an opaque origin. */
+async function sandboxed(page: Page, path: string, body: () => Promise<void>) {
   const html = readFileSync(new URL('../dist-single/index.html', import.meta.url));
   const csp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; font-src data:; img-src data:; worker-src 'none'";
   const asked: string[] = [];
   const server = createServer((q, r) => { asked.push(q.url!); r.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': csp }).end(html); }).listen(0);
-  const { port } = server.address() as { port: number };
   try {
-    await page.goto(`http://localhost:${port}/?mock`);
+    await page.goto(`http://localhost:${(server.address() as { port: number }).port}${path}`);
     await page.waitForSelector('html[data-ready]');
+    await body();
+    expect(asked).toEqual([path]);
+  } finally { server.close(); }
+}
+
+test('the single file makes no requests and runs in a strict sandbox without workers', async ({ page }) => {
+  await sandboxed(page, '/?mock', async () => {
     await page.click('#hunt');
     await expect(page.locator('#rate')).toContainText('1 core');
     await expect(page.locator('#replay')).toBeVisible({ timeout: 60_000 });
-    expect(asked).toEqual(['/?mock']);
-  } finally { server.close(); }
+  });
 });
 
 const real = existsSync(new URL('../public/splitbrain.wasm', import.meta.url));
-test('the real engine finds, shrinks and replays a stale read', async ({ page }) => {
+test.describe('with the real engine', () => {
   test.skip(!real, 'public/splitbrain.wasm has not been built');
-  await ready(page, '');
-  await expect(page.locator('#mock')).toBeHidden();
-  await page.click('#hunt');
-  await expect(page.locator('#replay')).toBeVisible({ timeout: 80_000 });
-  await expect(page.locator('#title')).toHaveText('A client saw the impossible');
+
+  test('finds, shrinks and replays a failure', async ({ page }) => {
+    await ready(page, '');
+    await expect(page.locator('#mock')).toBeHidden();
+    await page.click('[data-bug=forget-vote]');
+    await page.click('#hunt');
+    await expect(page.locator('#replay')).toBeVisible({ timeout: 80_000 });
+    await expect(page.locator('#ledger')).toBeVisible();
+    const trace = (await page.locator('#status').textContent())!.match(/trace \w+/)![0];
+    await page.reload();
+    await expect(page.locator('#status')).toContainText(trace);
+  });
+
+  test('runs from the single file in a strict sandbox', async ({ page }) => {
+    await sandboxed(page, '/', async () => {
+      await expect(page.locator('#mock')).toBeHidden();
+      await page.click('[data-bug=forget-vote]');
+      await page.click('#hunt');
+      await expect(page.locator('#replay')).toBeVisible({ timeout: 80_000 });
+    });
+  });
 });

@@ -18,7 +18,7 @@ export interface ChartEvents {
 type Handle = { kind: 'fault'; id: number } | { kind: 'edge'; id: number; side: 0 | 1 };
 type Hit = { kind: 'msg' | 'op' | 'node'; id: number } | Handle | null;
 
-const TOP = 24, BOTTOM = 24, GUTTER = 38;
+const TOP = 24, BOTTOM = 24, GUTTER = 38, RIGHT = 18;
 const font = (px: number, weight = 400) => `${weight} ${px}px ${FONT}`;
 
 /**
@@ -95,8 +95,10 @@ export class SpaceTime {
     });
   }
 
-  private x(t: number) { return GUTTER + tToX(this.view, this.w - GUTTER, t); }
-  private t(x: number) { return xToT(this.view, this.w - GUTTER, x - GUTTER); }
+  /** Width of the time axis; the margin keeps marks at the very end of a run in view. */
+  private get plot() { return Math.max(1, this.w - GUTTER - RIGHT); }
+  private x(t: number) { return GUTTER + tToX(this.view, this.plot, t); }
+  private t(x: number) { return xToT(this.view, this.plot, x - GUTTER); }
   private nodeY(n: number) { return TOP + this.layout.nodeY(n); }
 
   // ---- drawing ------------------------------------------------------------------------------
@@ -110,7 +112,7 @@ export class SpaceTime {
     ctx.fillRect(0, 0, w, hh);
 
     // Graph paper: four minor lines between labelled ones.
-    const { step, major } = ticks(this.view, Math.max(3, (w - GUTTER) / 110));
+    const { step, major } = ticks(this.view, Math.max(3, this.plot / 110));
     ctx.lineWidth = 1;
     ctx.strokeStyle = p.grid;
     ctx.beginPath();
@@ -125,7 +127,7 @@ export class SpaceTime {
     ctx.textBaseline = 'middle';
     for (const t of major) {
       const s = fmtTime(t, step), x = this.x(t), tw = ctx.measureText(s).width;
-      if (x + tw / 2 < w - 4 && x - tw / 2 > GUTTER - 20) ctx.fillText(s, x - tw / 2, 11);
+      if (x + tw / 2 < w - 4) ctx.fillText(s, Math.max(GUTTER, x - tw / 2), 11);
     }
 
     ctx.save();
@@ -250,7 +252,7 @@ export class SpaceTime {
       if (m.fate !== 'recv' && m.fate !== 'in-flight') { marks.moveTo(x1 - 3.5, y - 3.5); marks.lineTo(x1 + 3.5, y + 3.5); marks.moveTo(x1 + 3.5, y - 3.5); marks.lineTo(x1 - 3.5, y + 3.5); }
     });
     // Fade as the sheet fills up, or a whole run would be one dark slab.
-    const density = drawn / Math.max(1, this.w - GUTTER);
+    const density = drawn / Math.max(1, this.plot);
     const alpha = Math.min(0.85, Math.max(0.13, 0.7 / Math.sqrt(1 + density * 3)));
     for (const g of groups.values()) {
       ctx.globalAlpha = g.vote ? Math.min(1, alpha * 1.6) : g.reply ? alpha * 0.6 : alpha;
@@ -551,12 +553,12 @@ export class SpaceTime {
     }
     if (d.pinch && this.pointers.size === 2) {
       const { gap, mid } = this.fingers();
-      this.setView(zoomAt(d.v, d.pinch / gap, xToT(d.v, this.w - GUTTER, mid - GUTTER), this.bounds()));
+      this.setView(zoomAt(d.v, d.pinch / gap, xToT(d.v, this.plot, mid - GUTTER), this.bounds()));
       return;
     }
     if (Math.hypot(q.x - d.x, q.y - d.y) > 4) d.moved = true;
     if (!d.moved) return;
-    const dt = ((q.x - d.x) / (this.w - GUTTER)) * (this.view.t1 - this.view.t0);
+    const dt = ((q.x - d.x) / this.plot) * (this.view.t1 - this.view.t0);
     if (d.mode === 'pan') this.setView(pan(d.v, -dt, this.bounds()));
     else if (d.mode === 'scrub') this.on.onSeek(this.clampT(this.t(q.x)));
     else if (d.mode === 'draw') { this.ghost = this.drawn(tl.report.scenario, d, q); this.paint(); }
@@ -623,7 +625,7 @@ export class SpaceTime {
     const whole = this.view.t0 <= 0 && this.view.t1 >= tl.end;
     if (whole && dy >= 0 && !e.ctrlKey) return; // nothing left to zoom out of: let the page scroll
     e.preventDefault();
-    if (Math.abs(dx) > Math.abs(dy)) this.setView(pan(this.view, (dx / (this.w - GUTTER)) * (this.view.t1 - this.view.t0), this.bounds()));
+    if (Math.abs(dx) > Math.abs(dy)) this.setView(pan(this.view, (dx / this.plot) * (this.view.t1 - this.view.t0), this.bounds()));
     else this.setView(zoomAt(this.view, Math.exp(Math.min(120, Math.max(-120, dy)) * (e.ctrlKey ? 0.01 : 0.0022)), this.t(Math.max(GUTTER, this.at(e).x)), this.bounds()));
   }
 }
@@ -699,9 +701,8 @@ export class Overview {
   }
 }
 
-/** One square per seed tried. Rows fill, then the sheet scrolls on. */
+/** One square per seed, in seed order. When the sheet is full it starts over in another ink. */
 export class SeedField {
-  private n = 0;
   private cols = 1;
   private rows = 1;
   private ctx: CanvasRenderingContext2D | null = null;
@@ -709,27 +710,30 @@ export class SeedField {
   constructor(private readonly canvas: HTMLCanvasElement, private readonly palette: () => Palette) {}
   start() {
     const { ctx, w, h: hh } = prepare(this.canvas);
-    this.ctx = ctx; this.n = 0;
-    this.cols = Math.floor(w / SeedField.CELL); this.rows = Math.floor(hh / SeedField.CELL);
+    this.ctx = ctx;
+    this.cols = Math.max(1, Math.floor(w / SeedField.CELL));
+    this.rows = Math.max(1, Math.floor(hh / SeedField.CELL));
   }
-  private cell(i: number, colour: string, size: number) {
-    const c = SeedField.CELL, k = i % (this.cols * this.rows), x = (k % this.cols) * c, y = Math.floor(k / this.cols) * c, ctx = this.ctx!;
-    ctx.fillStyle = this.palette().sheet; ctx.fillRect(x, y, c, c);
-    ctx.fillStyle = colour; ctx.fillRect(x + 1, y + 1, size, size);
+  private place(i: number) {
+    const k = i % (this.cols * this.rows);
+    return { x: (k % this.cols) * SeedField.CELL, y: Math.floor(k / this.cols) * SeedField.CELL };
   }
-  add(count: number, failed: boolean) {
+  private cell(i: number, colour: string) {
+    const { x, y } = this.place(i), ctx = this.ctx!;
+    ctx.fillStyle = this.palette().sheet; ctx.fillRect(x, y, SeedField.CELL, SeedField.CELL);
+    ctx.fillStyle = colour; ctx.fillRect(x + 1, y + 1, 7, 7);
+  }
+  /** Seeds `from`..`from + count`, counted from the start of the hunt. */
+  passed(from: number, count: number) {
     if (!this.ctx) return;
     const p = this.palette(), page = this.cols * this.rows;
-    // Alternate the ink per page so that a full sheet still shows progress.
-    for (let i = Math.max(0, count - page); i < count; i++) {
-      const at = this.n + i, bad = failed && i === count - 1;
-      this.cell(at, bad ? p.alarm : Math.floor(at / page) % 2 ? p.soft : p.gridMajor, 7);
-    }
-    this.n += count;
-    if (failed) {
-      const k = (this.n - 1) % page, c = SeedField.CELL, x = (k % this.cols) * c + c / 2, y = Math.floor(k / this.cols) * c + c / 2;
-      this.ctx.strokeStyle = p.alarm; this.ctx.lineWidth = 3;
-      this.ctx.beginPath(); this.ctx.arc(x, y, 20, 0, 7); this.ctx.stroke();
-    }
+    for (let i = from; i < from + count; i++) this.cell(i, Math.floor(i / page) % 2 ? p.soft : p.gridMajor);
+  }
+  failed(at: number) {
+    if (!this.ctx) return;
+    const { x, y } = this.place(at), c = SeedField.CELL / 2;
+    this.cell(at, this.palette().alarm);
+    this.ctx.strokeStyle = this.palette().alarm; this.ctx.lineWidth = 3;
+    this.ctx.beginPath(); this.ctx.arc(x + c, y + c, 20, 0, 7); this.ctx.stroke();
   }
 }

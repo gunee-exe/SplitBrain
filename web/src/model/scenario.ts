@@ -73,6 +73,10 @@ export function faultLabel(f: Fault): string {
 /** Nodes whose lanes a fault is drawn on. */
 export const faultNodes = (f: Fault): number[] => (f.kind === 'partition' ? f.group : f.kind === 'cut-link' ? [f.from, f.to] : [f.node]);
 
+const canonical = (x: unknown): unknown => (Array.isArray(x) ? x.map(canonical)
+  : typeof x === 'object' && x !== null ? Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, canonical(v)]) : x);
+export const sameScenario = (a: Scenario | null, b: Scenario | null) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+
 export interface Size { faults: number; nodes: number; clients: number; ops: number; ms: number }
 export const sizeOf = (s: Scenario): Size => ({
   faults: s.faults.length, nodes: s.nodes, clients: s.clients, ops: s.clients * s.ops_per_client, ms: s.horizon_ms,

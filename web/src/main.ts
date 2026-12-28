@@ -3,7 +3,7 @@ import { startEngines } from './engine/client';
 import type { Engine } from './engine/core';
 import { runHunt, type HuntOutcome } from './engine/hunt';
 import { isSeed, parseHash, toHash } from './model/permalink';
-import { FAULT_NAMES, insertFault, removeFault, sizeOf, updateFault, withNodes, type Size, type ToolKind } from './model/scenario';
+import { FAULT_NAMES, insertFault, removeFault, sameScenario as same, sizeOf, updateFault, withNodes, type Size, type ToolKind } from './model/scenario';
 import { BUG_STORIES, bugTitle, opText, ruleTitle, tell } from './model/story';
 import { buildTimeline, nextStop, prevStop, type Timeline } from './model/timeline';
 import { fmtTime, type Window } from './model/view';
@@ -110,7 +110,6 @@ function ledger(a: Size, b: Size | null) {
 }
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.');
-const same = (a: Scenario | null, b: Scenario | null) => JSON.stringify(a) === JSON.stringify(b);
 
 function drawVerdict() {
   if (!report || !tl) return;
@@ -153,6 +152,8 @@ function drawStatus(ms: number) {
 type Place = 'focus' | 'whole' | 'keep';
 
 function adopt(r: Report, place: Place, ms: number, t?: number | null) {
+  // Someone looking at the whole run wants to go on seeing all of it when its length changes.
+  if (place === 'keep' && tl && busy !== 'shrink' && chart.view.t0 <= 0 && chart.view.t1 >= tl.end) { place = 'whole'; t ??= time; }
   report = r;
   tl = buildTimeline(r);
   const v: Window | undefined = place === 'whole' ? { t0: 0, t1: tl.end } : place === 'focus' ? tl.focus : undefined;
@@ -230,7 +231,7 @@ async function hunt() {
   setTool(null);
   hint(null);
   abort = new AbortController();
-  const bugs = bug ? [bug] : [], started = performance.now();
+  const bugs = bug ? [bug] : [], first = BigInt(from), started = performance.now();
   setBusy('hunt');
   headline = null; found = null; minimal = null; selection = null; past.length = 0;
   $<HTMLButtonElement>('undo').disabled = true;
@@ -249,14 +250,13 @@ async function hunt() {
     const out: HuntOutcome = await runHunt({
       engines, bugs, from, limit, targetMs: local ? 12 : 60, signal: abort.signal,
       onProgress: (p) => {
-        field.add(p.batch.count, false);
+        field.passed(Number(BigInt(p.batch.from) - first), p.batch.count);
         $('tried').textContent = int(p.tried);
         $('rate').textContent = `seeds tried, ${int(Math.round((p.tried / p.ms) * 1000))} per second on ${engines.length} core${engines.length === 1 ? '' : 's'}`;
       },
     });
     if (out.found) {
-      field.add(0, false);
-      field.add(1, true);
+      field.failed(Number(BigInt(out.found.seed) - first));
       $('rate').textContent = `Seed ${out.found.seed} fails: ${ruleTitle(out.rule ?? '').toLowerCase()}`;
       await pause(Math.max(700, 1300 - (performance.now() - started)));
       found = out.found;
@@ -403,6 +403,7 @@ function setTool(t: ToolKind | null) {
 }
 
 function pickBug(name: string, rerun = true) {
+  if (name !== bug) from = '1';
   bug = name;
   for (const b of document.querySelectorAll<HTMLElement>('#bugs button')) {
     const on = b.dataset.bug === name;
@@ -533,7 +534,7 @@ function wire() {
     e.preventDefault();
     act();
   });
-  addEventListener('hashchange', () => void openLink());
+  addEventListener('hashchange', () => void openLink().then((was) => { if (!was && !location.hash && !busy) void invite(); }));
 }
 
 // ---- start ----------------------------------------------------------------------------------

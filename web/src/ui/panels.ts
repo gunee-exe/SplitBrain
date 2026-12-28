@@ -28,14 +28,13 @@ export class ClusterPanel {
     const lastIndex = Math.max(1, ...states.map((s) => (s ? s.logStart + s.log.length - 1 : 0)));
     const room = Math.max(120, width - (narrow ? 150 : 104 + 58 * 4 + 24));
     const n = Math.max(3, Math.floor(room / (narrow ? 44 : 74)));
-    const from = Math.max(1, lastIndex - n + 1);
+    const entry = (s: NodeState | null, i: number) => s?.log[i - s.logStart];
+    const split = new Set(Array.from({ length: Math.min(lastIndex, 300) }, (_, k) => lastIndex - k).filter((i) =>
+      new Set(states.filter((s) => s && s.commit >= i && entry(s, i)).map((s) => JSON.stringify(entry(s, i)))).size > 1));
+    // Show the newest entries, unless the logs part ways earlier: then show where.
+    const from = Math.max(1, Math.min(lastIndex - n + 1, Math.min(...split) - 1));
     const cols = Array.from({ length: Math.min(n, Math.max(lastIndex, 1)) }, (_, i) => from + i);
     const style = `grid-template-columns: repeat(${Math.max(cols.length, narrow ? 3 : 6)}, minmax(0, 1fr))`;
-    const entry = (s: NodeState | null, i: number) => s?.log[i - s.logStart];
-    const split = new Set(cols.filter((i) => {
-      const seen = new Set(states.filter((s) => s && s.commit >= i && entry(s, i)).map((s) => JSON.stringify(entry(s, i))));
-      return seen.size > 1;
-    }));
 
     const row = (id: number, s: NodeState | null) => {
       const role = !s ? 'not started' : s.up ? s.role : 'down';
