@@ -268,20 +268,50 @@ fn a_torn_first_segment_is_a_fresh_node_only_if_it_never_held_anything() {
 /// a barrier must not turn a routine crash into a refusal to start.
 #[test]
 fn a_barrier_forged_inside_a_command_is_not_believed() {
-    let mut barrier = vec![3];
-    barrier.extend(1000_u64.to_le_bytes()); // claims to sit at offset 1000
-    let mut disk = three_batches();
-    let end = size(&disk, FIRST);
-    let (mut wal, _) = open(&mut disk).unwrap();
-    let evil = Entry {
-        term: 3,
-        index: 4,
-        payload: Payload::Command(frame(&barrier)),
+    for claimed_offset in [0_u64, 1000] {
+        let mut barrier = vec![3];
+        barrier.extend(claimed_offset.to_le_bytes());
+        let mut disk = three_batches();
+        let end = size(&disk, FIRST);
+        let (mut wal, _) = open(&mut disk).unwrap();
+        let evil = Entry {
+            term: 3,
+            index: 4,
+            payload: Payload::Command(frame(&barrier)),
+        };
+        wal.append(&mut disk, None, &[evil]).unwrap();
+        // Damage the outer record only; the forged one inside stays intact.
+        rewrite(&mut disk, FIRST, |b| b[end + BARRIER + 8] ^= 1);
+        assert_eq!(recover(&disk).unwrap().entries.len(), 3);
+    }
+}
+
+/// The first thing every leader writes, and the smallest entry there is.
+#[test]
+fn a_lone_noop_is_read_back() {
+    let noop = Entry {
+        term: 1,
+        index: 1,
+        payload: Payload::Noop,
     };
-    wal.append(&mut disk, None, &[evil]).unwrap();
-    // Damage the outer record only; the forged one inside stays intact.
-    rewrite(&mut disk, FIRST, |b| b[end + BARRIER + 8] ^= 1);
-    assert_eq!(recover(&disk).unwrap().entries.len(), 3);
+    let mut disk = MemDisk::default();
+    let (mut wal, _) = open(&mut disk).unwrap();
+    wal.append(&mut disk, None, std::slice::from_ref(&noop))
+        .unwrap();
+    assert_eq!(recover(&disk).unwrap().entries, [noop]);
+}
+
+/// One sync can cover several snapshots.
+#[test]
+fn all_old_segments_go_at_once() {
+    let mut disk = MemDisk::default();
+    let (mut wal, _) = open(&mut disk).unwrap();
+    for index in 1..=3 {
+        wal.install_snapshot(&mut disk, &snapshot(index, 1), hard(1, None), &[])
+            .unwrap();
+    }
+    wal.on_synced(&mut disk).unwrap();
+    assert_eq!(disk.list().unwrap(), ["wal-0000000000000004"]);
 }
 
 #[test]

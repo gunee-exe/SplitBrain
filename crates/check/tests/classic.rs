@@ -159,6 +159,22 @@ fn a_lost_operation_takes_effect_at_most_once_and_not_before_its_call() {
     ]);
 }
 
+/// Two lost swaps look alike, but the first is on record as having failed, which it never can
+/// here. It must not stand in the way of the other.
+#[test]
+fn a_lost_operation_with_a_reply_is_not_mistaken_for_one_without() {
+    let failed = KvOperation {
+        ret: Some(Reply::Swapped(false)),
+        ..lost(1, 0, cas("k", None, "a"))
+    };
+    let order = accept([
+        failed,
+        lost(2, 1, cas("k", None, "a")),
+        ok(3, 5, 6, get("k"), value("a")),
+    ]);
+    assert_eq!(order, [2, 3]);
+}
+
 #[test]
 fn a_returned_operation_without_a_recorded_reply_must_still_happen() {
     let unknown = Operation {
