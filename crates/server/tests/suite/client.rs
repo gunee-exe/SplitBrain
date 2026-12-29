@@ -71,6 +71,32 @@ fn parrot(id: u64, answer: Option<Answer>) -> (String, Receiver<Duration>) {
     (address, ended)
 }
 
+/// Whatever the reason, it is not what we asked for.
+#[test]
+fn an_answer_to_another_request_is_not_taken_for_ours() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = receive::<Hello>(&mut stream, 1000);
+            let _ = send(&mut stream, &Greeting::Welcome { id: 1 }, 1000);
+            let req = 77;
+            let answer = Answer::Done(Reply::Done);
+            let _ = send(&mut stream, &Response { req, answer }, 1000);
+            // Wait for the client to hang up.
+            while let Ok(Some(_)) = receive::<Request>(&mut stream, 1000) {}
+        }
+    });
+    let timeouts = Timeouts {
+        attempt: Duration::from_millis(100),
+        total: Duration::from_millis(300),
+    };
+    let mut client = Client::new([(1, address)].into(), timeouts);
+    let result = client.execute(Op::Delete { key: "k".into() });
+    assert!(matches!(result, Err(Error::Unanswered(_))), "{result:?}");
+}
+
 /// Server 1 has been removed and still believes in server 3, which knows nothing. Going where
 /// they point and then to the next in line leads from one to the other forever.
 #[test]

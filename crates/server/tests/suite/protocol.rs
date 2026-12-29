@@ -65,8 +65,15 @@ fn requests_and_responses() {
         Answer::NotLeader { hint: None },
         Answer::Busy,
         Answer::Refused("why".into()),
-        Answer::Status(status),
+        Answer::Status(status.clone()),
     ] {
+        check(Response { req: 77, answer });
+    }
+    for role in [Role::Follower, Role::Candidate, Role::Leader] {
+        let answer = Answer::Status(Status {
+            role,
+            ..status.clone()
+        });
         check(Response { req: 77, answer });
     }
 }

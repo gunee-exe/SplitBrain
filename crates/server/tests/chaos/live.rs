@@ -272,6 +272,35 @@ fn a_data_directory_cannot_be_shared() {
     assert!(text.contains("in use"), "{text}");
 }
 
+/// Deleting a log that will not open looks like a way out, and is a way to lose data.
+#[test]
+fn a_server_whose_log_was_deleted_does_not_start() {
+    let _alone = one_at_a_time();
+    let mut cluster = Cluster::start(1, None);
+    cluster.wait_for_leader();
+    cluster.kill(1);
+    for entry in fs::read_dir(cluster.data_dir(1)).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("wal-")
+        {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_sb-server"))
+        .args(["--id", "1", "--peers", "1=127.0.0.1:1"])
+        .args(["--listen", "127.0.0.1:0", "--data"])
+        .arg(cluster.data_dir(1))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("new number"), "{text}");
+}
+
 /// The file size limit stands in for a full disk: the write stops halfway through a record.
 #[test]
 fn a_failing_disk_stops_the_server_and_loses_nothing_acknowledged() {
