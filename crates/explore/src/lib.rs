@@ -3,7 +3,7 @@
 //!
 //! - [`hunt()`] searches seeds, in parallel, and reports the lowest one that fails.
 //! - [`Shrinker`] reduces a failing scenario to a small one that breaks the same rule.
-//! - [`account()`] retells a run as a short timeline.
+//! - [`story()`] retells a run as a short timeline, [`account()`] writes it out.
 //! - [`permalink()`] turns a scenario into a link to the web page, [`decode`] back.
 //! - [`measure`] does all of it for one bug and keeps the numbers.
 mod account;
@@ -12,7 +12,7 @@ mod permalink;
 mod shrink;
 mod zoo;
 
-pub use account::{account, investigate, verdict};
+pub use account::{account, investigate, story, verdict, Beat, Kind, Story, Weight};
 pub use hunt::{hunt, Found, Hunt, HuntOutcome, HuntStats};
 pub use permalink::{decode, encode, permalink, BadLink};
 pub use shrink::{shrink, Progress, Shrinker, Size};

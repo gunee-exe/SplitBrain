@@ -161,7 +161,8 @@ Permalink: base64url of compact scenario JSON.
 ### wasm
 Raw C ABI: `sb_alloc(len)->ptr`, `sb_free(ptr,len)`, and calls taking `(ptr,len)` UTF-8 JSON and returning a pointer to `[u32 len][JSON bytes]`:
 `sb_generate {"seed":"123","bugs":[…]}` → scenario · `sb_run scenario` → report · `sb_hunt {"bugs":[…],"from":"0","count":200}` → `{"tried":n,"found":scenario|null,"rule":…}` ·
-`sb_shrink_start {"scenario":…}` / `sb_shrink_step {"budget":n}` → `{"done":bool,"scenario":…,"runs":n,"size":…}` · `sb_bugs` → `[{"name","describe"}]`.
+`sb_shrink_start {"scenario":…}` / `sb_shrink_step {"budget":n}` → `{"done":bool,"scenario":…,"runs":n,"size":…}` · `sb_bugs` → `[{"name","describe"}]` ·
+`sb_account scenario` → `{"setting":"3 nodes, …","beats":[{"t":µs,"text":"n2 becomes leader of term 1","kind":"leader","weight":"note|turn|broken","nodes":[2],"op":id|null}]}`: the run retold up to its first violation; kinds are `sb_explore::Kind` in kebab case.
 Errors: `{"error":"…"}`. u64 seeds are decimal strings in JSON everywhere (JS numbers lose precision).
 
 ### server

@@ -48,6 +48,7 @@ macro_rules! export {
 export! {
     sb_generate => calls::generate,
     sb_run => calls::run,
+    sb_account => calls::account,
     sb_hunt => calls::hunt,
     sb_shrink_start => calls::shrink_start,
     sb_shrink_step => calls::shrink_step,

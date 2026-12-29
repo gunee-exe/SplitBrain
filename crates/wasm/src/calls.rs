@@ -1,5 +1,5 @@
 //! One function per exported call. Errors are sentences for the user.
-use sb_explore::{hunt as search, investigate, Hunt, Shrinker, Size};
+use sb_explore::{hunt as search, investigate, story, Hunt, Shrinker, Size};
 use sb_raft::{Bug, BugSet};
 use sb_sim::{Rule, Scenario};
 use serde::de::DeserializeOwned;
@@ -44,6 +44,12 @@ pub fn generate(input: &str) -> Answer {
 pub fn run(input: &str) -> Answer {
     let scenario = Scenario::from_json(input).map_err(|e| e.to_string())?;
     Ok(investigate(&scenario).to_json(&scenario))
+}
+
+/// Retells the run of a scenario, see [`sb_explore::Story`].
+pub fn account(input: &str) -> Answer {
+    let scenario = Scenario::from_json(input).map_err(|e| e.to_string())?;
+    Ok(to_json(&story(&scenario, &investigate(&scenario))))
 }
 
 pub fn hunt(input: &str) -> Answer {
