@@ -15,10 +15,14 @@ use std::time::{Duration, Instant};
 
 const MIN_PAUSE: Duration = Duration::from_millis(5);
 const MAX_PAUSE: Duration = Duration::from_millis(100);
+/// Patience doubles with every timeout, this many times at most.
+const MAX_BACKOFF: u32 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
-    /// For one server to answer, before another is tried.
+    /// For one server to answer, before another is tried. Grows up to fourfold while a command
+    /// keeps timing out: every retry of a write is one more entry in the log, so a cluster that is
+    /// merely slow would otherwise drown in retries.
     pub attempt: Duration,
     /// For the whole call. No attempt starts after it, but the last one may outlast it.
     pub total: Duration,
@@ -62,6 +66,11 @@ pub struct Client {
     timeouts: Timeouts,
     /// The server to try next.
     target: NodeId,
+    /// Where we are in our walk through all servers. Following a hint is a detour that leaves this
+    /// alone: servers outside the cluster can send us from one to the other forever.
+    walk: NodeId,
+    /// Attempts of the current call that ran out of time.
+    timed_out: u32,
     connection: Option<Connection>,
     retries: u64,
 }
@@ -79,6 +88,8 @@ impl Client {
             servers,
             timeouts,
             target,
+            walk: target,
+            timed_out: 0,
             connection: None,
             retries: 0,
         }
@@ -121,9 +132,13 @@ impl Client {
         let deadline = Instant::now() + self.timeouts.total;
         // The first hint is usually right and followed at once.
         let mut pause = Duration::ZERO;
+        self.timed_out = 0;
         loop {
             let problem = match self.attempt(call) {
-                Ok(Answer::Done(reply)) => return Ok(reply),
+                Ok(Answer::Done(reply)) => {
+                    self.walk = self.target;
+                    return Ok(reply);
+                }
                 Ok(Answer::Refused(why)) => return Err(Error::Refused(why)),
                 Ok(Answer::Busy) => "another membership change is in progress".to_owned(),
                 Ok(Answer::NotLeader { hint }) => self.follow(hint),
@@ -152,7 +167,19 @@ impl Client {
                 Some(connected.map_err(|e| io::Error::new(ErrorKind::NotConnected, e))?);
         }
         let connection = self.connection.as_mut().expect("connected above");
-        connection.exchange(call)
+        let patience = self.timeouts.attempt * (1 << self.timed_out.min(MAX_BACKOFF));
+        connection
+            .stream
+            .get_ref()
+            .set_read_timeout(Some(patience))?;
+        let answer = connection.exchange(call);
+        if let Err(e) = &answer {
+            // Which of the two it is depends on the platform.
+            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+                self.timed_out += 1;
+            }
+        }
+        answer
     }
 
     fn connect(&self, server: NodeId) -> io::Result<Connection> {
@@ -200,9 +227,10 @@ impl Client {
     /// Drops the connection, too: an answer to this attempt may still arrive on it.
     fn try_next_server(&mut self) {
         self.connection = None;
-        let mut after = self.servers.range((Excluded(self.target), Unbounded));
+        let mut after = self.servers.range((Excluded(self.walk), Unbounded));
         let next = after.next().or(self.servers.iter().next());
-        self.target = *next.expect("checked by `new`").0;
+        self.walk = *next.expect("checked by `new`").0;
+        self.target = self.walk;
     }
 }
 
