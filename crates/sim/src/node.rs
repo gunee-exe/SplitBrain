@@ -65,13 +65,13 @@ impl Promise {
         }
     }
 
-    /// Whether a correct node can get from `earlier` to this. Terms only grow, a vote is final,
-    /// and entries are only replaced by those of a later term.
-    pub fn may_follow(self, earlier: Promise) -> bool {
-        let keeps_vote = earlier.vote.is_none() || self.vote == earlier.vote;
-        self.term >= earlier.term
-            && (self.term > earlier.term || keeps_vote)
-            && (self.last_term, self.last_index) >= (earlier.last_term, earlier.last_index)
+    /// Whether a crash on the way from `before` to `after` can leave this. The hard state and the
+    /// log may take the step in separate records, but nothing else lies in between.
+    pub fn is_between(self, before: Promise, after: Promise) -> bool {
+        let hard_state = |p: Promise| (p.term, p.vote);
+        let log_end = |p: Promise| (p.last_term, p.last_index);
+        [before, after].map(hard_state).contains(&hard_state(self))
+            && [before, after].map(log_end).contains(&log_end(self))
     }
 }
 
@@ -113,8 +113,8 @@ pub(crate) struct Node {
     inbox: VecDeque<Work>,
     /// Durable state as of the last step that others could see.
     pub promised: Option<Promise>,
-    /// The last crash interrupted an fsync.
-    pub was_syncing: bool,
+    /// The state whose fsync the last crash interrupted.
+    pub interrupted: Option<Promise>,
     /// Leadership last reported to the invariant checks.
     pub led: Option<Term>,
     /// Snapshot index last reported to them.
@@ -142,7 +142,7 @@ impl Node {
             missed_tick: false,
             inbox: VecDeque::new(),
             promised: None,
-            was_syncing: false,
+            interrupted: None,
             led: None,
             seen_snapshot: 0,
             traced: None,
@@ -198,7 +198,8 @@ impl Node {
 
     /// Everything a power loss takes with it. Returns the unread messages.
     pub fn lose_memory(&mut self) -> VecDeque<Work> {
-        self.was_syncing = self.syncing.take().is_some();
+        let syncing = self.syncing.take();
+        self.interrupted = syncing.and_then(|_| self.replica().map(Promise::of));
         self.sync_landed = false;
         self.missed_tick = false;
         self.led = None;
@@ -243,6 +244,26 @@ mod tests {
         assert!(n.enqueue(Work::Reconfigure { fault: 0 }).is_err());
         assert!(n.enqueue(Work::Tick).is_ok());
         assert_eq!(n.lose_memory().len(), INBOX_LIMIT);
+    }
+
+    #[test]
+    fn an_interrupted_step_is_taken_or_not() {
+        let state = |term, vote, last_term, last_index| Promise {
+            term,
+            vote,
+            last_term,
+            last_index,
+        };
+        // The leader of term 5 replaces both of our entries, the last one of term 4, by one of
+        // term 2: that is legal, and the log may get shorter and older.
+        let (before, after) = (state(5, None, 4, 2), state(5, None, 2, 1));
+        assert!(before.is_between(before, after) && after.is_between(before, after));
+        assert!(!state(5, None, 1, 1).is_between(before, after));
+        // A lone candidate records its vote before its first entry.
+        let (before, after) = (state(1, None, 0, 0), state(2, Some(1), 2, 1));
+        assert!(state(2, Some(1), 0, 0).is_between(before, after));
+        assert!(!state(2, None, 2, 1).is_between(before, after));
+        assert!(!state(1, Some(1), 0, 0).is_between(before, after));
     }
 
     #[test]

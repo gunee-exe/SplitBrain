@@ -443,7 +443,7 @@ impl<'a> World<'a> {
         let unread = node.lose_memory();
         if let Power::On(replica) = std::mem::replace(&mut node.power, Power::Dead) {
             let writes_snapshot =
-                node.was_syncing && replica.snapshot_index() != node.seen_snapshot;
+                node.interrupted.is_some() && replica.snapshot_index() != node.seen_snapshot;
             let mut disk = replica.into_disk();
             let killed = dice.sub(0).percent(KILL_PERCENT);
             let loss = if killed {

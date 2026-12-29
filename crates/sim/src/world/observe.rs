@@ -37,7 +37,11 @@ impl World<'_> {
         };
         let found = Promise::of(replica);
         // A step cut short by the crash may or may not have made it to the disk.
-        if found == promised || (node.was_syncing && found.may_follow(promised)) {
+        if found == promised
+            || node
+                .interrupted
+                .is_some_and(|after| found.is_between(promised, after))
+        {
             return;
         }
         let finding = Finding {
