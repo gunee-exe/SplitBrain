@@ -182,17 +182,17 @@ fn measure_nodes(scenario: &Scenario, report: &Report, c: &mut Counts) {
                 c.add(4, "snapshot from the leader installed", 1);
                 c.add(
                     4,
-                    "... replacing uncommitted entries",
+                    "snapshot from the leader installed, replacing uncommitted entries",
                     (last > b.commit).into(),
                 );
                 c.add(
                     4,
-                    "... replacing a conflicting entry at its own index",
+                    "snapshot from the leader installed, replacing a conflicting entry at its own index",
                     (last >= now.snap).into(),
                 );
                 c.add(
                     4,
-                    "... by a server that just joined",
+                    "snapshot from the leader installed, by a server that just joined",
                     (b.applied == 0 && now.n > scenario.nodes.into()).into(),
                 );
             }
@@ -209,7 +209,11 @@ fn measure_nodes(scenario: &Scenario, report: &Report, c: &mut Counts) {
                 "conflicting entries truncated",
                 u64::from(!gone.is_empty()),
             );
-            c.add(3, "... several at once", u64::from(gone.len() > 1));
+            c.add(
+                3,
+                "conflicting entries truncated, several at once",
+                u64::from(gone.len() > 1),
+            );
             let config = gone.iter().any(|(_, e)| e.label == "config");
             c.add(
                 5,
