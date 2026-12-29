@@ -54,7 +54,7 @@ impl World<'_> {
     pub(super) fn on_client_timeout(&mut self, i: usize, attempt: u32) {
         if self.clients[i].awaits(attempt) {
             self.clients[i].on_timeout();
-            self.clients[i].target = self.node_after(self.clients[i].target);
+            self.move_on(i);
             self.send_request(i);
         }
     }
@@ -86,9 +86,16 @@ impl World<'_> {
                 self.settle_early();
             }
             ClientResult::NotLeader { hint } if self.clients[i].awaits(attempt) => {
-                let hint = hint.filter(|&h| h != node);
-                self.clients[i].target = hint.unwrap_or_else(|| self.node_after(node));
-                let backoff = hint.map_or(BLIND_BACKOFF, |_| REDIRECT_BACKOFF);
+                let backoff = match hint.filter(|&h| h != node) {
+                    Some(hint) => {
+                        self.clients[i].target = hint;
+                        REDIRECT_BACKOFF
+                    }
+                    None => {
+                        self.move_on(i);
+                        BLIND_BACKOFF
+                    }
+                };
                 self.queue
                     .after(backoff, Event::ClientRetry { client: i, attempt });
             }
@@ -96,12 +103,15 @@ impl World<'_> {
         }
     }
 
-    /// The next node in the address book, cyclically.
-    fn node_after(&self, id: NodeId) -> NodeId {
+    /// Points a client at the next node in the address book, cyclically.
+    fn move_on(&mut self, i: usize) {
         let count = self.nodes.len() as NodeId;
-        (id..id + count)
-            .map(|n| n % count + 1)
-            .find(|&n| !matches!(self.nodes[n as usize - 1].power, Power::Unborn))
-            .expect("clusters start with at least one node")
+        let nodes = &self.nodes;
+        self.clients[i].move_on(|id| {
+            (id..id + count)
+                .map(|n| n % count + 1)
+                .find(|&n| !matches!(nodes[n as usize - 1].power, Power::Unborn))
+                .expect("clusters start with at least one node")
+        });
     }
 }

@@ -23,7 +23,11 @@ pub(crate) struct InFlight {
 #[derive(Debug)]
 pub(crate) struct Client {
     pub id: u64,
+    /// Whom the next attempt goes to.
     pub target: NodeId,
+    /// Where the client is in its walk through the address book. Following a hint is a detour
+    /// that leaves this alone: nodes outside the cluster can hint at each other forever.
+    walk: NodeId,
     pub in_flight: Option<InFlight>,
     dice: Dice,
     ops: u64,
@@ -40,9 +44,11 @@ pub(crate) struct Client {
 impl Client {
     pub fn new(seed: u64, id: u64, ops: u16, keys: u8, nodes: u8) -> Self {
         let dice = Dice::new(seed, Purpose::Operation).sub(id);
+        let first = dice.sub(0).between(1, nodes.into());
         Client {
             id,
-            target: dice.sub(0).between(1, nodes.into()),
+            target: first,
+            walk: first,
             in_flight: None,
             dice,
             ops: ops.into(),
@@ -119,6 +125,12 @@ impl Client {
         self.timeouts += 1;
     }
 
+    /// Without a better idea, asks whoever comes next in the address book.
+    pub fn move_on(&mut self, next_after: impl Fn(NodeId) -> NodeId) {
+        self.walk = next_after(self.walk);
+        self.target = self.walk;
+    }
+
     /// Whether `attempt` is the one the client is currently waiting for.
     pub fn awaits(&self, attempt: u32) -> bool {
         self.in_flight.is_some() && attempt == self.attempt
@@ -131,6 +143,7 @@ impl Client {
             .in_flight
             .take_if(|op| (op.first_attempt..=self.attempt).contains(&attempt))?;
         self.learn(&done.cmd.op, reply);
+        self.walk = self.target;
         Some(done)
     }
 
@@ -202,6 +215,18 @@ mod tests {
         c.on_ok(attempt, &Reply::Done);
         c.begin(1);
         assert!(c.next_attempt().1 <= 150 * MS);
+    }
+
+    #[test]
+    fn misleading_hints_do_not_keep_a_client_from_asking_everybody() {
+        let mut c = client();
+        let mut asked = std::collections::BTreeSet::new();
+        for _ in 0..3 {
+            c.move_on(|n| n % 3 + 1);
+            asked.insert(c.target);
+            c.target = 1; // a hint
+        }
+        assert_eq!(asked.len(), 3);
     }
 
     #[test]
