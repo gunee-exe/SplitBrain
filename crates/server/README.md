@@ -28,8 +28,14 @@ target/release/sb-client --peers $P,4=127.0.0.1:7004 remove 1
   heard from it, `add` is refused.
 - `--peers` decides who founds the cluster on the very first start only. After that the data
   directory knows, and the flag is just a list of addresses.
-- A server whose disk is lost has forgotten its votes. Do not bring it back under its old number:
-  remove it, and add a new one with a new number.
+- **Never bring a server back under its old number with an empty disk**, neither as a founder nor
+  with `--join`. It has forgotten its votes and the entries it acknowledged. Say 1 and 2 of three
+  servers confirm a write while 3 is away; if 2 then starts from nothing, 2 and 3 are a majority
+  that has never heard of that write, and it is lost. Remove the server, and add a new one with a
+  number that was never used.
+- A server refuses to start if its data directory has lost the log but not the `identity` file. If
+  the whole directory is gone it cannot tell, and neither can the others: they do not keep track
+  of whose disk is whose.
 
 ## Stopping
 
@@ -61,5 +67,8 @@ passes. Power loss with lost and torn writes is what the simulator is for (`sb-s
 - Snapshots are taken on the thread that does everything else, so a large store pauses for them.
 - Client sessions never expire. Every client id ever used, one per run of `sb-client`, costs some
   memory on every server.
+- At most 512 connections, beyond which clients are turned away, and one open file for each. Start
+  it with a limit of 1024 open files or more (`ulimit -n`): if a log segment cannot be opened, the
+  server stops.
 - A connection whose other end vanished without closing it is noticed only when TCP gives up on
   it or the other end returns.

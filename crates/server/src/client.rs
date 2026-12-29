@@ -128,6 +128,7 @@ impl Client {
                 Ok(Answer::Busy) => "another membership change is in progress".to_owned(),
                 Ok(Answer::NotLeader { hint }) => self.follow(hint),
                 Ok(other) => self.give_up_on_target(&unexpected(&other)),
+                // Too large, in every attempt alike.
                 Err(e) if e.kind() == ErrorKind::InvalidInput => {
                     return Err(Error::Refused(e.to_string()));
                 }
@@ -144,7 +145,11 @@ impl Client {
 
     fn attempt(&mut self, call: &Call) -> io::Result<Answer> {
         if self.connection.is_none() {
-            self.connection = Some(self.connect(self.target)?);
+            // Whatever is wrong with this address, it says nothing about the command, which another
+            // server may have received already. Only `exchange` can find fault with that.
+            let connected = self.connect(self.target);
+            self.connection =
+                Some(connected.map_err(|e| io::Error::new(ErrorKind::NotConnected, e))?);
         }
         let connection = self.connection.as_mut().expect("connected above");
         connection.exchange(call)

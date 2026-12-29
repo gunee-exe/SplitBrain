@@ -10,13 +10,14 @@ use std::io::{self, BufReader, BufWriter, ErrorKind, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
 /// Beyond this many connections clients are turned away. Peers never are, or a crowd of clients
-/// could keep the cluster from healing.
-const MAX_CONNECTIONS: usize = 1024;
+/// could keep the cluster from healing. Well below the 1024 files that a process may commonly have
+/// open, because a server that cannot open the next log segment has to stop.
+const MAX_CONNECTIONS: usize = 512;
 /// For the handshake, and for a client to take the next piece of a response.
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// A client that leaves this many responses unread is disconnected.
@@ -28,20 +29,26 @@ pub struct ReplyTo {
     client: ClientHandle,
 }
 
+/// Kept with every request, for as long as that takes, which can be longer than the client waits.
+/// So it must not keep the connection open.
 #[derive(Clone)]
 struct ClientHandle {
-    responses: SyncSender<Response>,
-    stream: Arc<TcpStream>,
+    /// `None` is the last thing that is sent.
+    responses: SyncSender<Option<Response>>,
+    stream: Weak<TcpStream>,
 }
 
 impl ReplyTo {
     /// Never waits.
     pub fn send(self, answer: Answer) {
         let req = self.req;
-        let sent = self.client.responses.try_send(Response { req, answer });
-        if let Err(TrySendError::Full(_)) = sent {
+        let sent = self
+            .client
+            .responses
+            .try_send(Some(Response { req, answer }));
+        if let (Err(TrySendError::Full(_)), Some(stream)) = (sent, self.client.stream.upgrade()) {
             // Leaving out one response would keep the client waiting; this it will notice.
-            let _ = self.client.stream.shutdown(Shutdown::Both);
+            let _ = stream.shutdown(Shutdown::Both);
         }
     }
 }
@@ -175,7 +182,7 @@ impl Acceptor {
         let (responses, queue) = sync_channel(UNREAD_RESPONSES);
         let client = ClientHandle {
             responses,
-            stream: Arc::clone(stream),
+            stream: Arc::downgrade(stream),
         };
         let stream = Arc::clone(stream);
         thread::Builder::new()
@@ -185,7 +192,19 @@ impl Acceptor {
                 let _ = write_responses(&stream, &queue);
                 let _ = stream.shutdown(Shutdown::Both);
             })?;
-        while let Some(Request { req, call }) = receive(&mut reader, MAX_CLIENT_FRAME)? {
+        let result = self.take_requests(&mut reader, &client);
+        // If there is no room for this, the writer has something to write, and that will fail as
+        // the connection is about to be shut down.
+        let _ = client.responses.try_send(None);
+        result
+    }
+
+    fn take_requests(
+        &self,
+        reader: &mut BufReader<&TcpStream>,
+        client: &ClientHandle,
+    ) -> io::Result<()> {
+        while let Some(Request { req, call }) = receive(reader, MAX_CLIENT_FRAME)? {
             let client = client.clone();
             self.submit(Event::Call {
                 call,
@@ -204,12 +223,15 @@ impl Acceptor {
     }
 }
 
-/// Writes responses until every [`ClientHandle`] is gone or the connection fails.
-fn write_responses(stream: &TcpStream, queue: &Receiver<Response>) -> io::Result<()> {
+/// Writes responses until a `None` or until the connection fails.
+fn write_responses(stream: &TcpStream, queue: &Receiver<Option<Response>>) -> io::Result<()> {
     let mut writer = BufWriter::new(stream);
-    while let Ok(first) = queue.recv() {
+    while let Ok(Some(first)) = queue.recv() {
         send(&mut writer, &first, MAX_PEER_FRAME)?;
         for response in queue.try_iter() {
+            let Some(response) = response else {
+                return writer.flush();
+            };
             send(&mut writer, &response, MAX_PEER_FRAME)?;
         }
         writer.flush()?;

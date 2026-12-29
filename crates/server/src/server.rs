@@ -46,7 +46,7 @@ impl Server {
         let config = ReplicaConfig {
             raft: sb_raft::Config {
                 id: identity.id,
-                initial_voters: identity.founding,
+                initial_voters: identity.founding.clone(),
                 election_ticks: ELECTION_TICKS,
                 heartbeat_ticks: HEARTBEAT_TICKS,
                 max_batch: MAX_BATCH,
@@ -56,6 +56,7 @@ impl Server {
             snapshot_every: args.snapshot_every,
         };
         let replica = Replica::open(config, disk)?;
+        identity.log_exists(replica.disk())?;
         log.line(format_args!(
             "recovered: term {}, log up to {}, snapshot at {}",
             replica.raft().term(),
