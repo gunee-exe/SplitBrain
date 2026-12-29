@@ -1,18 +1,23 @@
 import './style.css';
 import { startEngines } from './engine/client';
-import type { Engine } from './engine/core';
+import { EngineCrash, type Engine } from './engine/core';
 import { runHunt, type HuntOutcome } from './engine/hunt';
+import { currentBeat, digest, dwellMs, nextTurn } from './model/beats';
+import { findOpening } from './model/opening';
 import { isSeed, parseHash, toHash } from './model/permalink';
 import { FAULT_NAMES, insertFault, removeFault, sameScenario as same, sizeOf, updateFault, withNodes, type Size, type ToolKind } from './model/scenario';
 import { BUG_STORIES, bugTitle, opText, ruleTitle, tell } from './model/story';
+import { dare, reasons } from './model/survival';
 import { buildTimeline, nextStop, prevStop, type Timeline } from './model/timeline';
 import { fmtTime, type Window } from './model/view';
-import type { Report, Scenario } from './types';
+import type { Beat, Report, Scenario, Story } from './types';
 import { Overview, SeedField, SpaceTime, type Selection } from './ui/chart';
 import { $, FONT, TERM_COLOURS, h, int, readPalette, reducedMotion, termVar, type Palette } from './ui/dom';
 import { ClusterPanel, EventList, TOOLS, renderFaults } from './ui/panels';
 
-const DEFAULT_BUG = 'stale-read';
+const DEFAULT_BUG = 'forget-vote';
+/** Longer stories start out with their turning points only. */
+const MAX_BEATS = 40;
 const SPEEDS = [1, 2, 5, 10, 25, 50, 100, 250];
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -38,6 +43,11 @@ const past: Scenario[] = [];
 let runNo = 0;
 /** Overrides the usual verdict, for example after a hunt that found nothing. */
 let headline: { title: string; body: string } | null = null;
+let beats: Beat[] = [];
+/** While the visitor draws faults: how many runs they have tried. */
+let challenge: { runs: number } | null = null;
+/** The scenario last asked for, which outlives a crash of the engine. */
+let asked: Scenario | null = null;
 
 // ---- views ----------------------------------------------------------------------------------
 
@@ -68,6 +78,47 @@ function seek(t: number) {
   $('now').textContent = fmtTime(Math.round(time));
   cluster.render(tl, time);
   if (!$('events').hidden) events.render(tl, time);
+  followStory();
+}
+
+// ---- story ----------------------------------------------------------------------------------
+
+const beatText = (b: Beat) => (b.kind === 'violation' ? `${ruleTitle(b.text.split(' ')[0]!)} (${b.text})` : b.text);
+
+function setStory(s: Story | null, all = false) {
+  beats = s ? (all ? s.beats : digest(s.beats, MAX_BEATS)) : [];
+  $('story').hidden = !beats.length;
+  $('beats').replaceChildren();
+  if (s) {
+    $('setting').textContent = s.setting;
+    $('beats').replaceChildren(...beats.map((b) => h('li', {}, h('button', {
+      type: 'button', class: 'beat', 'data-weight': b.weight, onclick: () => { stop(); seek(b.t); follow(); },
+    }, h('time', {}, fmtTime(Math.round(b.t / 100) * 100, 100)), h('i'), h('span', {}, beatText(b))))));
+    $('beats').scrollTop = 0;
+    const more = s.beats.length - beats.length, b = $('all-beats');
+    b.hidden = !more && !all;
+    b.textContent = more ? `Show all ${int(s.beats.length)} steps` : 'Show the turning points only';
+    b.onclick = () => setStory(s, more > 0);
+  }
+  followStory();
+}
+
+/** Marks the lines that have just happened, and brings them into view within the list. */
+function followStory() {
+  const at = currentBeat(beats, time), t = beats[at]?.t, list = $('beats');
+  const now = beats.filter((b) => b.t === t);
+  [...list.children].forEach((li, i) => {
+    const b = li.firstElementChild!;
+    b.toggleAttribute('data-later', i > at);
+    if (beats[i]!.t === t) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+  });
+  const el = list.children[at] as HTMLElement | undefined;
+  if (el && (el.offsetTop < list.scrollTop + 30 || el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight - 60)) list.scrollTop = el.offsetTop - list.clientHeight * 0.45;
+  const cap = $('caption');
+  cap.hidden = !beats.length;
+  // Of several things at one instant the last two say the most.
+  cap.textContent = now.slice(-2).map((b) => (b.kind === 'violation' ? ruleTitle(b.text.split(' ')[0]!) : b.text)).join('. ');
+  chart.setMark(t === undefined ? null : { t, nodes: now.some((b) => b.weight === 'broken') ? [] : now.flatMap((b) => b.nodes) });
 }
 
 /** Brings the playhead into the window if it has left it. */
@@ -111,13 +162,28 @@ function ledger(a: Size, b: Size | null) {
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.');
 
+/** The engine's word, put in terms of the challenge if there is one. */
+function verdictOf(r: Report, t: Timeline) {
+  const plain = tell(r);
+  if (r.violation || !challenge || r.stats.lin_unknown) return plain;
+  return { ...plain, title: bug ? 'The bug stayed hidden' : 'Still standing', body: [...reasons(t).slice(0, 2), dare(r.scenario)].join(' ') };
+}
+
+function scoreboard(r: Report) {
+  const t = $('ledger'), row = (name: string, value: string) => h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, value));
+  t.hidden = false;
+  t.replaceChildren(h('caption', {}, bug ? 'You against the bug' : 'You against correct Raft'), h('tbody', {},
+    row('runs you tried', int(challenge?.runs ?? 0)), row('faults placed', int(r.scenario.faults.length)),
+    row('requests answered', `${int(r.stats.ops_ok)} of ${int(r.stats.ops_total)}`), row('rules broken', r.violation ? '1' : 'none')));
+}
+
 function drawVerdict() {
   if (!report || !tl) return;
-  const v = report.violation, story = tell(report), box = $('verdict'), shrinking = busy === 'shrink';
-  box.dataset.tone = headline ? 'idle' : story.tone;
-  $('title').textContent = shrinking ? 'Found one. Shrinking it…' : (headline?.title ?? story.title);
+  const v = report.violation, told = verdictOf(report, tl), box = $('verdict'), shrinking = busy === 'shrink';
+  box.dataset.tone = headline ? 'idle' : told.tone;
+  $('title').textContent = shrinking ? 'Found one. Shrinking it…' : (headline?.title ?? told.title);
   $('body').textContent = shrinking ? 'Taking faults, clients and time away for as long as the same rule still breaks.'
-    : (headline?.body ?? [story.body, v?.detail ? sentence(v.detail) : ''].filter(Boolean).join(' '));
+    : (headline?.body ?? [told.body, v?.detail ? sentence(v.detail) : ''].filter(Boolean).join(' '));
   const culprits = v && !shrinking ? tl.ops.filter((o) => v.ops.includes(o.id)) : [];
   const shown = culprits.slice(0, 5);
   $('culprits').replaceChildren(...shown.map((o) => h('li', {}, h('button', {
@@ -126,6 +192,7 @@ function drawVerdict() {
   }, `c${o.client}: ${opText(o)}`))), ...(culprits.length > 5 ? [h('li', {}, `and ${culprits.length - 5} more`)] : []));
 
   const acts: HTMLElement[] = [];
+  if (headline && found === null && !challenge && !busy) acts.push(h('button', { type: 'button', class: 'main', onclick: () => void hunt() }, bug ? 'Hunt for one that fails' : 'Hunt anyway'));
   if (shrinking) acts.push(h('button', { type: 'button', onclick: () => abort.abort() }, 'Stop here'));
   else if (v) {
     acts.push(h('button', { type: 'button', class: 'main', id: 'replay', onclick: replay }, 'Play the failure'));
@@ -175,22 +242,42 @@ async function show(s: Scenario, place: Place, t?: number | null): Promise<boole
   const engine = engines[0], no = ++runNo;
   if (!engine) return false;
   try {
-    const start = performance.now(), r = await engine.run(s);
+    asked = s;
+    const start = performance.now(), r = await engine.run(s), took = performance.now() - start;
     if (no !== runNo) return false;
-    adopt(r, place, performance.now() - start, t);
-    if (!busy) try { history.replaceState(null, '', toHash(s)); } catch { /* sandboxed frames may forbid it */ }
+    // Worth telling if something broke, or if the visitor wants to know what their faults did.
+    const next = !busy && (r.violation || (challenge && s.faults.length)) ? await engine.account(s) : null;
+    if (no !== runNo) return false;
+    present(r, place, took, next, t);
     return true;
   } catch (e) {
-    if (no === runNo) problem(message(e));
+    if (no === runNo) { remember(s); problem(e); }
     return false;
   }
 }
 
-function problem(text: string) {
+function present(r: Report, place: Place, took: number, next: Story | null, t?: number | null) {
+  setStory(next);
+  adopt(r, place, took, t);
+  if (challenge) scoreboard(r);
+  if (!busy) remember(r.scenario);
+}
+/** Puts the scenario in the address, so that a reload or a copied address brings it back. */
+function remember(s: Scenario) {
+  asked = s;
+  try { history.replaceState(null, '', toHash(s)); } catch { /* sandboxed frames may forbid it */ }
+}
+
+function problem(e: unknown) {
+  const crash = e instanceof EngineCrash;
   $('verdict').dataset.tone = 'bad';
-  $('title').textContent = 'That did not work';
-  $('body').textContent = text;
-  $('acts').replaceChildren();
+  $('title').textContent = crash ? 'A node panicked and took the engine with it' : 'That did not work';
+  $('body').textContent = crash
+    ? `The code of a simulated node gave up in the middle of this scenario. In the browser that stops the whole engine, so there is no diagram to show; the native build reports it as “node-panic”. ${bug ? 'With a planted bug that can happen.' : 'With no bug planted that is a bug in splitbrain itself.'} The link reproduces it: open it here, or pass it to “splitbrain replay”. (${message(e)})`
+    : message(e);
+  $('shrinking').hidden = true;
+  setStory(null);
+  $('acts').replaceChildren(...(crash ? [h('button', { type: 'button', class: 'main', onclick: () => $('copy').click() }, 'Copy the link')] : []));
   $('culprits').replaceChildren();
 }
 
@@ -203,7 +290,7 @@ function edit(s: Scenario, sel: Selection) {
   hint(null);
   stop();
   selection = sel;
-  ledger(sizeOf(s), null);
+  if (challenge) challenge.runs++; else ledger(sizeOf(s), null);
   void show(s, 'keep');
 }
 function undo() {
@@ -214,6 +301,8 @@ function undo() {
 
 function setBusy(b: typeof busy) {
   busy = b;
+  $('shrinking').hidden = b !== 'shrink';
+  if (b !== 'shrink') { $('runs').textContent = ''; $('stairs').replaceChildren(); }
   const go = $('hunt');
   go.toggleAttribute('data-busy', b !== null);
   go.firstElementChild!.textContent = b ? 'Stop' : bug ? 'Hunt' : 'Hunt anyway';
@@ -233,7 +322,8 @@ async function hunt() {
   abort = new AbortController();
   const bugs = bug ? [bug] : [], first = BigInt(from), started = performance.now();
   setBusy('hunt');
-  headline = null; found = null; minimal = null; selection = null; past.length = 0;
+  headline = null; found = null; minimal = null; selection = null; past.length = 0; challenge = null;
+  setStory(null);
   $<HTMLButtonElement>('undo').disabled = true;
   ledger(sizeOf(current()!), null);
   $('verdict').dataset.tone = 'idle';
@@ -255,13 +345,19 @@ async function hunt() {
         $('rate').textContent = `seeds tried, ${int(Math.round((p.tried / p.ms) * 1000))} per second on ${engines.length} core${engines.length === 1 ? '' : 's'}`;
       },
     });
+    if (out.crashed !== null) {
+      setBusy(null);
+      await show(await engines[0]!.generate(out.crashed, bugs), 'whole');
+      return;
+    }
     if (out.found) {
       field.failed(Number(BigInt(out.found.seed) - first));
       $('rate').textContent = `Seed ${out.found.seed} fails: ${ruleTitle(out.rule ?? '').toLowerCase()}`;
       await pause(Math.max(700, 1300 - (performance.now() - started)));
       found = out.found;
-      setBusy(null);
-      if (await show(out.found, 'whole')) { await pause(reducedMotion() ? 0 : 450); await shrink(out.found); }
+      setBusy('shrink'); // already, or the buttons of a finished run would flash up in between
+      ledger(sizeOf(out.found), sizeOf(out.found));
+      if (await show(out.found, 'whole')) { await pause(reducedMotion() ? 0 : 450); await shrink(out.found, true); } else setBusy(null);
       return;
     }
     setBusy(null);
@@ -274,19 +370,38 @@ async function hunt() {
     drawKnobs();
   } catch (e) {
     setBusy(null);
-    problem(message(e));
+    problem(e);
   }
 }
 
-async function shrink(s: Scenario) {
+/** How much of the original is left, all dimensions counting alike. */
+function left(now: Size, start: Size): number {
+  const parts = (['faults', 'ops', 'nodes', 'ms'] as const).filter((k) => start[k] > 0);
+  return parts.reduce((sum, k) => sum + now[k] / start[k], 0) / parts.length;
+}
+/** Size against runs. The search has no known end, so this shows what it gained, not a percentage. */
+function drawStairs(points: [number, number][], runs: number, lastWin: number) {
+  const x = (r: number) => ((r / Math.max(1, runs)) * 300).toFixed(1), y = (v: number) => (44 - v * 42).toFixed(1);
+  let d = `M0 44V${y(points[0]![1])}`;
+  for (const [r, v] of points.slice(1)) d += `H${x(r)}V${y(v)}`;
+  const svg = $<SVGSVGElement>('stairs'), path = svg.querySelector('path') ?? svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+  svg.setAttribute('viewBox', '0 0 300 44');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  path.setAttribute('d', `${d}H300V44Z`);
+  $('runs').textContent = runs - lastWin > 800 ? `${int(runs)} runs. Making sure nothing smaller fails.` : `${int(runs)} runs, ${int(points.length - 1)} times a smaller run still failed.`;
+}
+
+async function shrink(s: Scenario, underWay = false) {
   const engine = engines[0];
-  if (!engine || busy) return;
+  if (!engine || (busy && !underWay)) return;
   stop();
-  abort = new AbortController();
-  const original = s, whole = chart.view;
-  found = s; minimal = null; headline = null; selection = null;
+  if (!underWay) abort = new AbortController();
+  const original = s;
+  found = s; minimal = null; headline = null; selection = null; challenge = null;
   setBusy('shrink');
-  let best = s, steps = 0;
+  let best = s, steps = 0, lastWin = 0;
+  const start = sizeOf(original), stairs: [number, number][] = [[0, 1]];
+  setStory(null);
   try {
     ledger(sizeOf(original), sizeOf(best));
     drawVerdict();
@@ -298,12 +413,15 @@ async function shrink(s: Scenario) {
       if (!same(p.scenario, best)) {
         best = p.scenario;
         ledger(sizeOf(original), sizeOf(best));
-        $('body').textContent = `Taking faults, clients and time away for as long as the same rule still breaks. ${int(p.runs)} runs so far.`;
+        stairs.push([p.runs, left(sizeOf(best), start)]);
+        lastWin = p.runs;
         // Every accepted step is drawn on the original time axis, slowly enough to be seen at first.
         await show(best, 'keep');
-        chart.setView({ t0: 0, t1: Math.min(whole.t1, tl!.end) });
+        // Move in only when the run has become much shorter than the sheet.
+        if (tl!.end < (chart.view.t1 - chart.view.t0) * 0.6 || chart.view.t0 > 0) chart.setView({ t0: 0, t1: tl!.end }, true);
         if (!reducedMotion()) await pause(Math.max(0, (steps++ < 30 ? 110 : 16) - (performance.now() - t)));
       }
+      drawStairs(stairs, p.runs, lastWin);
       if (p.done || abort.signal.aborted) break;
     }
     minimal = best;
@@ -314,7 +432,7 @@ async function shrink(s: Scenario) {
   } catch (e) {
     setBusy(null);
     drawVerdict();
-    $('body').textContent += ` Shrinking failed: ${message(e)}`;
+    $('body').textContent += e instanceof EngineCrash ? ' Shrinking stopped: a smaller variant made a node panic, which stops the engine.' : ` Shrinking failed: ${message(e)}`;
   }
 }
 
@@ -323,11 +441,11 @@ async function sandbox() {
   if (!engine || busy) return;
   stop();
   found = minimal = null; selection = null;
-  const s = await engine.generate(from, bug ? [bug] : []);
+  const s = (await findOpening(engine, bug ? [bug] : [], from)).scenario;
+  challenge = { runs: 0 };
   headline = bug
     ? { title: 'Your turn: bring the bug out', body: `This cluster runs with “${bugTitle(bug).toLowerCase()}” planted and no faults. Draw some, and see whether a rule breaks.` }
-    : { title: 'Your turn: break the correct one', body: 'This is the engine without planted bugs, and no faults yet. If you manage to break a rule here, you have found a real bug.' };
-  ledger(sizeOf(s), null);
+    : { title: 'Your turn: break the correct one', body: 'No bug is planted and no fault is placed. Cut, crash and freeze what you like: every edit runs the whole thing again. If a rule breaks here, you have found a real bug.' };
   past.length = 0;
   await show({ ...s, faults: [], horizon_ms: Math.min(s.horizon_ms, 3000) }, 'whole', 0);
   setTool('partition');
@@ -344,11 +462,19 @@ function stop() {
 function play() {
   if (!tl || playing) return;
   if (time >= tl.end) seek(0);
-  let last = performance.now();
+  let last = performance.now(), hold = 0;
+  const turns = beats.filter((b) => b.weight !== 'note').length;
   const step = (now: number) => {
     if (!tl) return;
-    const next = time + ((now - last) * 1000) / speed;
+    if (now < hold) { last = now; playing = requestAnimationFrame(step); return; }
+    let next = time + ((now - last) * 1000) / speed;
     last = now;
+    // At a turning point the picture holds still for as long as its line takes to read.
+    const turn = speed > 2 ? nextTurn(beats, time, next) : -1;
+    if (turn >= 0) {
+      next = beats[turn]!.t;
+      hold = now + dwellMs(beats.filter((b) => b.t === next).map((b) => b.text), turns);
+    }
     // Pause where it goes wrong: that is what people came to see.
     if (tl.moment !== null && time < tl.moment && next >= tl.moment) { seek(tl.moment); follow(); stop(); return; }
     seek(next);
@@ -368,11 +494,12 @@ function replay() {
   if (!tl) return;
   stop();
   // Fit the story into about ten seconds.
-  const span = (tl.moment ?? tl.end) - tl.focus.t0, want = 10_000_000 / Math.max(1, span);
+  const span = (tl.moment ?? tl.end) - tl.focus.t0, want = 8_000_000 / Math.max(1, span);
   speed = SPEEDS.reduce((a, b) => (Math.abs(Math.log(b / want)) < Math.abs(Math.log(a / want)) ? b : a));
   $<HTMLSelectElement>('speed').value = String(speed);
   chart.setView(tl.focus, true);
   seek(tl.focus.t0);
+  if (matchMedia('(max-width: 860px)').matches) $('chart').scrollIntoView({ block: 'start' });
   play();
 }
 function step(dir: 1 | -1, major: boolean) {
@@ -499,7 +626,7 @@ function wire() {
   }
 
   $('copy').onclick = async () => {
-    const s = current();
+    const s = asked ?? current();
     if (!s) return;
     const url = location.href.replace(/#.*$/, '') + toHash(s, time), b = $('copy');
     try { await navigator.clipboard.writeText(url); b.textContent = 'Copied'; }
@@ -541,20 +668,24 @@ function wire() {
 
 /** A run to look at while nothing has been hunted yet. */
 async function invite() {
-  const engine = engines[0];
+  const engine = engines[0], no = ++runNo;
   if (!engine) return;
   stop();
+  setTool(null);
+  challenge = null;
   found = minimal = null; selection = null; past.length = 0;
   $<HTMLButtonElement>('undo').disabled = true;
   try {
-    const s = await engine.generate(from, bug ? [bug] : []);
+    const chosen = (await findOpening(engine, bug ? [bug] : [], from)).scenario;
+    const start = performance.now(), r = await engine.run(chosen), took = performance.now() - start;
+    if (no !== runNo || busy) return;
     headline = bug
-      ? { title: 'This cluster has a bug in it', body: `It runs Raft with one classic mistake: ${bugTitle(bug).toLowerCase()}. Hunt for a run where it does damage.` }
+      ? { title: 'This run went fine. The bug is still in there.', body: `Three machines keep one log, under a few random faults, with one classic mistake in their code: ${bugTitle(bug).toLowerCase()}. It only shows when the timing is unlucky. So try thousands of runs.` }
       : { title: 'This cluster is correct', body: 'No bug is planted here. Hunt through random faults anyway, or draw your own and try to break it.' };
-    ledger(sizeOf(s), null);
-    await show(s, 'whole', 0);
-    if (report?.violation) { headline = null; drawVerdict(); seek(tl?.moment ?? 0); }
-  } catch (e) { problem(message(e)); }
+    if (r.violation) headline = null;
+    ledger(sizeOf(r.scenario), null);
+    present(r, 'whole', took, null, 0);
+  } catch (e) { problem(e); }
 }
 
 async function openLink(): Promise<boolean> {
@@ -562,12 +693,12 @@ async function openLink(): Promise<boolean> {
     const link = parseHash(location.hash);
     if (!link) return false;
     if (busy || same(link.scenario, current())) return true;
-    headline = null; found = minimal = null; selection = null;
+    headline = null; found = minimal = null; selection = null; challenge = null;
     pickBug(link.scenario.bugs[0] ?? '', false);
     ledger(sizeOf(link.scenario), null);
     await show(link.scenario, 'focus', link.t);
     return true;
-  } catch (e) { problem(message(e)); return true; }
+  } catch (e) { problem(e); return true; }
 }
 
 async function start() {
@@ -580,7 +711,7 @@ async function start() {
     const bugs = await engines[0]!.bugs();
     for (const b of bugs) describe.set(b.name, b.describe);
     buildBugs(bugs.map((b) => b.name));
-  } catch (e) { problem(message(e)); return; }
+  } catch (e) { problem(e); return; }
   await Promise.all([400, 600].map((w) => document.fonts.load(`${w} 14px ${FONT}`))).catch(() => {});
   applyPalette();
   setBusy(null);

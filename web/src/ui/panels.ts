@@ -26,7 +26,7 @@ export class ClusterPanel {
     this.key = key;
 
     const lastIndex = Math.max(1, ...states.map((s) => (s ? s.logStart + s.log.length - 1 : 0)));
-    const room = Math.max(120, width - (narrow ? 150 : 104 + 58 * 4 + 24));
+    const room = Math.max(120, width - (narrow ? 150 : 118 + 58 * 4 + 24));
     const n = Math.max(3, Math.floor(room / (narrow ? 44 : 74)));
     const entry = (s: NodeState | null, i: number) => s?.log[i - s.logStart];
     const split = new Set(Array.from({ length: Math.min(lastIndex, 300) }, (_, k) => lastIndex - k).filter((i) =>

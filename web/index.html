@@ -40,6 +40,7 @@
         <div class="say">
           <h1 id="title">Starting the engine…</h1>
           <p id="body"></p>
+          <div id="shrinking" class="shrinking" hidden><svg id="stairs" aria-hidden="true"></svg><span id="runs"></span></div>
           <ol id="culprits" class="culprits"></ol>
         </div>
         <div class="acts" id="acts"></div>
@@ -56,6 +57,8 @@
           <button type="button" id="zfocus" title="Show the failure (F)">Failure</button>
         </div>
       </div>
+      <div class="desk">
+      <div class="sheet">
       <div class="chart" id="chart">
         <canvas id="base" aria-hidden="true"></canvas>
         <canvas id="over" tabindex="0" role="img" aria-label="Space-time diagram"></canvas>
@@ -66,6 +69,7 @@
           <div class="count"><strong id="tried">0</strong><span id="rate"></span></div>
         </div>
       </div>
+      <p id="caption" class="caption" aria-hidden="true" hidden></p>
       <canvas id="overview" class="overview" tabindex="0" role="slider" aria-label="Time"></canvas>
       <div class="transport">
         <div class="keys">
@@ -79,6 +83,14 @@
           <li><i class="k leader"></i>leader</li><li><i class="k cand"></i>candidate</li><li><i class="k follower"></i>follower</li><li><i class="k down"></i>down</li>
           <li><i class="k lost">×</i>message lost</li><li class="terms">term <span id="term-key"></span></li>
         </ul>
+      </div>
+      </div>
+      <section class="story" id="story" aria-labelledby="story-h" hidden>
+        <h2 id="story-h">What happened</h2>
+        <p id="setting" class="setting"></p>
+        <ol id="beats"></ol>
+        <button type="button" id="all-beats" hidden></button>
+      </section>
       </div>
       <div class="lower">
         <section class="cluster" aria-labelledby="cluster-h">

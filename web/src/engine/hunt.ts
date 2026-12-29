@@ -1,4 +1,5 @@
 import type { HuntResult, Scenario } from '../types';
+import { EngineCrash } from './core';
 
 export interface HuntEngine { hunt(bugs: string[], from: string, count: number): Promise<HuntResult> }
 export interface Batch { from: string; count: number }
@@ -32,10 +33,22 @@ export class SeedAllocator {
 }
 
 export interface HuntProgress { tried: number; ms: number; batch: Batch }
-export interface HuntOutcome { tried: number; ms: number; found: Scenario | null; rule: string | null; stopped: 'found' | 'limit' | 'aborted' }
+export interface HuntOutcome { tried: number; ms: number; found: Scenario | null; rule: string | null; stopped: 'found' | 'crashed' | 'limit' | 'aborted'; /** The seed whose run crashed the engine. */ crashed: string | null }
 export interface HuntOptions {
   engines: HuntEngine[]; bugs: string[]; from: string; limit: number;
   targetMs?: number; signal?: AbortSignal; onProgress?: (p: HuntProgress) => void;
+}
+
+/** A batch that crashes the engine holds a first seed that does; everything before it is fine. */
+async function firstCrash(engine: HuntEngine, bugs: string[], batch: Batch): Promise<string> {
+  const from = BigInt(batch.from);
+  let good = 0, bad = batch.count; // the first `good` seeds run through, the first `bad` do not
+  while (bad - good > 1) {
+    const mid = (good + bad) >> 1;
+    const ok = await engine.hunt(bugs, batch.from, mid).then(() => true, () => false);
+    if (ok) good = mid; else bad = mid;
+  }
+  return String(from + BigInt(good));
 }
 
 /** Runs batches on all engines. The answer is the lowest failing seed, whatever the workers' speeds. */
@@ -44,15 +57,22 @@ export async function runHunt(o: HuntOptions): Promise<HuntOutcome> {
   const started = performance.now();
   let tried = 0;
   const hits: { from: bigint; scenario: Scenario; rule: string | null }[] = [];
-  let failed = false;
+  const crashes: bigint[] = [];
+  let failed = false, crashing = false;
 
   const work = async (engine: HuntEngine) => {
     // Once something is found no new batch starts, but earlier ones in flight still finish.
-    while (!hits.length && !failed && !o.signal?.aborted) {
+    while (!hits.length && !crashing && !failed && !o.signal?.aborted) {
       const batch = alloc.next();
       if (!batch) return;
       const t = performance.now();
-      const r = await engine.hunt(o.bugs, batch.from, batch.count).catch((e: unknown) => { failed = true; throw e; });
+      let r: HuntResult;
+      try { r = await engine.hunt(o.bugs, batch.from, batch.count); } catch (e) {
+        if (!(e instanceof EngineCrash)) { failed = true; throw e; }
+        crashing = true;
+        crashes.push(BigInt(await firstCrash(engine, o.bugs, batch)));
+        return;
+      }
       alloc.observe(r.tried, performance.now() - t);
       if (o.signal?.aborted) return;
       tried += r.tried;
@@ -63,8 +83,10 @@ export async function runHunt(o: HuntOptions): Promise<HuntOutcome> {
   await Promise.all(o.engines.map(work));
 
   const hit = hits.sort((a, b) => (a.from < b.from ? -1 : 1))[0];
+  const crashed = crashes.sort((a, b) => (a < b ? -1 : 1))[0];
   return {
     tried, ms: performance.now() - started, found: hit?.scenario ?? null, rule: hit?.rule ?? null,
-    stopped: hit ? 'found' : o.signal?.aborted ? 'aborted' : 'limit',
+    crashed: crashed === undefined ? null : String(crashed),
+    stopped: hit ? 'found' : crashed !== undefined ? 'crashed' : o.signal?.aborted ? 'aborted' : 'limit',
   };
 }

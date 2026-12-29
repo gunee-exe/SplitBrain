@@ -1,11 +1,12 @@
 /**
  * MOCK. Not the engine: a toy, scripted imitation of a Raft cluster that produces plausible traces,
  * so the interface can be developed and tested without the WebAssembly build. It is reachable only
- * through `?mock`, which shows a banner. All it models: elections, replication, faults and two bugs.
+ * through `?mock`, which shows a banner. All it models: elections, replication, faults and two bugs: stale reads, and
+ * a quorum that is one short, which stands in for every bug that is not about reads.
  */
-import { MIN_FAULT_US, removeFault, updateFault, withNodes } from '../model/scenario';
+import { MIN_FAULT_US, faultLabel, faultNodes, removeFault, updateFault, withNodes } from '../model/scenario';
 import { BUG_STORIES } from '../model/story';
-import type { BugInfo, Fault, HistoryOp, HuntResult, LogEntry, NodeDelta, Report, Role, Scenario, ShrinkProgress, TraceEvent } from '../types';
+import type { Beat, BugInfo, Fault, HistoryOp, HuntResult, LogEntry, NodeDelta, Report, Role, Scenario, ShrinkProgress, Story, TraceEvent, Weight } from '../types';
 import type { EngineCore } from './core';
 
 /** Every random choice hashes its identity, so removing one fault leaves the rest of the run alone. */
@@ -56,7 +57,7 @@ class Toy {
     this.queue.splice(i, 0, e); // sorted latest first, so the next event is popped off the end
   }
 
-  private get quorum() { return Math.floor(this.s.nodes / 2) + (this.s.bugs.includes('quorum-off-by-one') ? 0 : 1); }
+  private get quorum() { return Math.floor(this.s.nodes / 2) + (this.s.bugs.some((b) => !READ_BUGS.includes(b)) ? 0 : 1); }
 
   private show(n: Node) {
     const { up, role, term, vote, commit } = n;
@@ -334,6 +335,20 @@ export class MockCore implements EngineCore {
   }
 
   run(s: Scenario): Report { return new Toy(s).run(); }
+
+  account(s: Scenario): Story {
+    const r = this.run(s), beats: Beat[] = [], roles = new Map<number, Role>();
+    for (const e of r.trace) {
+      const add = (text: string, kind: string, weight: Weight, nodes: number[], op: number | null = null) => beats.push({ t: e.t, text, kind, weight, nodes, op });
+      if (e.k === 'fault') { const f = s.faults[e.i]!; add(`${faultLabel(f)} ${e.on ? 'starts' : 'ends'}`, e.on ? 'fault' : 'heal', e.on ? 'turn' : 'note', faultNodes(f)); }
+      if (e.k === 'node') {
+        if (e.role === 'leader' && roles.get(e.n) !== 'leader') add(`n${e.n} becomes leader of term ${e.term}`, 'leader', 'turn', [e.n]);
+        roles.set(e.n, e.role);
+      }
+      if (e.k === 'violation') add(`${e.rule} violated`, 'violation', 'broken', r.violation?.nodes ?? []);
+    }
+    return { setting: `${s.nodes} nodes, mock`, beats };
+  }
 
   hunt(bugs: string[], from: string, count: number): HuntResult {
     for (let i = 0; i < count; i++) {

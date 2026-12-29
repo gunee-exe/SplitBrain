@@ -1,4 +1,4 @@
-import { METHODS, type EngineCore } from './core';
+import { EngineCrash, METHODS, type EngineCore } from './core';
 import { makeCore, type Init, type Reply, type Request } from './protocol';
 
 let core: EngineCore | null = null;
@@ -12,6 +12,6 @@ self.onmessage = (e: MessageEvent<Init | Request>) => {
     else if (core && METHODS.includes(m.method)) value = (core[m.method] as (...a: unknown[]) => unknown)(...m.args);
     self.postMessage({ id, value } satisfies Reply);
   } catch (err) {
-    self.postMessage({ id, error: err instanceof Error ? err.message : String(err) } satisfies Reply);
+    self.postMessage({ id, error: err instanceof Error ? err.message : String(err), crash: err instanceof EngineCrash } satisfies Reply);
   }
 };

@@ -107,8 +107,13 @@ async function sandboxed(page: Page, path: string, body: () => Promise<void>) {
 
 test('the single file makes no requests and runs in a strict sandbox without workers', async ({ page }) => {
   await sandboxed(page, '/?mock', async () => {
+    await page.click('[data-bug=""]');
     await page.click('#hunt');
     await expect(page.locator('#rate')).toContainText('1 core');
+    await page.click('#hunt');
+    await expect(page.locator('#title')).toHaveText(/^No violation/);
+    await page.click('[data-bug=quorum-off-by-one]');
+    await page.click('#hunt');
     await expect(page.locator('#replay')).toBeVisible({ timeout: 60_000 });
   });
 });
@@ -127,6 +132,66 @@ test.describe('with the real engine', () => {
     const trace = (await page.locator('#status').textContent())!.match(/trace \w+/)![0];
     await page.reload();
     await expect(page.locator('#status')).toContainText(trace);
+  });
+
+  test('opens on three nodes and tells the shrunk failure line by line', async ({ page }) => {
+    await ready(page, '');
+    expect((await scenarioIn(page)).nodes).toBeGreaterThanOrEqual(3);
+    await expect(page.locator('#story')).toBeHidden();
+    await page.click('#acts .main');
+    await expect(page.locator('#replay')).toBeVisible({ timeout: 80_000 });
+    const lines = page.locator('.beat');
+    await expect(lines.last()).toHaveAttribute('data-weight', 'broken');
+    await expect(lines.last()).toHaveAttribute('aria-current', 'step');
+
+    await lines.first().click();
+    await expect(lines.first()).toHaveAttribute('aria-current', 'step');
+    const early = await page.locator('#now').textContent();
+    await page.locator('#over').focus();
+    await page.keyboard.press('f');
+    await expect(page.locator('#now')).not.toHaveText(early!);
+    await expect(lines.last()).toHaveAttribute('aria-current', 'step');
+    await page.click('#replay');
+    await expect(lines.last()).not.toHaveAttribute('aria-current', 'step');
+    await expect(page.locator('#play')).toHaveText('Play', { timeout: 60_000 });
+    await expect(lines.last()).toHaveAttribute('aria-current', 'step');
+  });
+
+  test('keeps score of the visitor against correct Raft', async ({ page }) => {
+    await ready(page, '');
+    await page.click('[data-bug=""]');
+    await expect(page.locator('#title')).toHaveText('This cluster is correct');
+    await page.click('#sandbox');
+    await expect(page.locator('#ledger')).toContainText('You against correct Raft');
+    await expect(page.locator('[data-kind=partition]')).toHaveAttribute('aria-pressed', 'true');
+    await drag(page, [0.3, 0.55], [0.7, 0.85]);
+    await expect(page.locator('#title')).toHaveText('Still standing');
+    await expect(page.locator('#ledger')).toContainText(/runs you tried\s*1/);
+    await expect(page.locator('#story')).toBeVisible();
+  });
+
+  test('a panicking node is reported with a link that reproduces it', async ({ page }) => {
+    // Without workers the engine runs on the page, where the test can make it trap.
+    await page.addInitScript(() => {
+      delete (window as { Worker?: unknown }).Worker;
+      const Real = WebAssembly.Instance;
+      WebAssembly.Instance = new Proxy(Real, {
+        construct(target, args: [WebAssembly.Module]) {
+          const x = new target(...args).exports as unknown as { memory: WebAssembly.Memory; sb_run(p: number, n: number): number };
+          return { exports: { ...x, sb_run: (p: number, n: number) => {
+            if (new TextDecoder().decode(new Uint8Array(x.memory.buffer, p, n)).includes('"seed":"666"')) throw new WebAssembly.RuntimeError('unreachable');
+            return x.sb_run(p, n);
+          } } };
+        },
+      });
+    });
+    await ready(page, link(scenario({ seed: '666', bugs: ['skip-fsync'] })));
+    await expect(page.locator('#title')).toHaveText(/panicked/);
+    await expect(page.locator('#body')).toContainText('node-panic');
+    expect((await scenarioIn(page)).seed).toBe('666');
+    // The page lives on.
+    await page.click('[data-bug=stale-read]');
+    await expect(page.locator('#title')).toHaveText(/went fine/);
   });
 
   test('runs from the single file in a strict sandbox', async ({ page }) => {

@@ -1,6 +1,6 @@
 import inlineWasm from 'virtual:wasm';
-import type { BugInfo, HuntResult, Report, Scenario, ShrinkProgress } from '../types';
-import { EngineError, type Engine, type EngineCore, type Method } from './core';
+import type { BugInfo, HuntResult, Report, Scenario, ShrinkProgress, Story } from '../types';
+import { EngineCrash, EngineError, type Engine, type EngineCore, type Method } from './core';
 import { makeCore, type Init, type Reply } from './protocol';
 import EngineWorker from './worker?worker&inline';
 
@@ -12,6 +12,7 @@ abstract class Remote implements Engine {
   bugs() { return this.call('bugs', []) as Promise<BugInfo[]>; }
   generate(seed: string, bugs: string[]) { return this.call('generate', [seed, bugs]) as Promise<Scenario>; }
   run(s: Scenario) { return this.call('run', [s]) as Promise<Report>; }
+  account(s: Scenario) { return this.call('account', [s]) as Promise<Story>; }
   hunt(bugs: string[], from: string, count: number) { return this.call('hunt', [bugs, from, count]) as Promise<HuntResult>; }
   shrinkStart(s: Scenario) { return this.call('shrinkStart', [s]) as Promise<void>; }
   shrinkStep(budget: number) { return this.call('shrinkStep', [budget]) as Promise<ShrinkProgress>; }
@@ -26,7 +27,7 @@ class WorkerEngine extends Remote {
     worker.onmessage = (e: MessageEvent<Reply>) => {
       const p = this.waiting.get(e.data.id);
       this.waiting.delete(e.data.id);
-      if ('error' in e.data) p?.fail(new EngineError(e.data.error)); else p?.ok(e.data.value);
+      if ('error' in e.data) p?.fail(new (e.data.crash ? EngineCrash : EngineError)(e.data.error)); else p?.ok(e.data.value);
     };
     worker.onerror = (e) => this.failAll(new EngineError(e.message || 'The worker stopped.'));
   }

@@ -42,6 +42,8 @@ export class SpaceTime {
   private pointers = new Map<number, { x: number; y: number }>();
   private drag: { mode: 'pan' | 'draw' | 'edit' | 'scrub'; x: number; y: number; moved: boolean; v: Window; hit: Hit; pinch: number } | null = null;
   private ghost: Fault | null = null;
+  private labels: { x: number; w: number }[] = [];
+  private mark: { t: number; nodes: number[] } | null = null;
   view: Window = { t0: 0, t1: 1 };
   /** Milliseconds the last full redraw took. */
   lastDraw = 0;
@@ -65,6 +67,8 @@ export class SpaceTime {
   }
   setTime(t: number) { this.time = t; this.paint(); }
   setSelection(s: Selection) { this.selection = s; this.redraw(); }
+  /** Rings the nodes a line of the story is about. */
+  setMark(m: { t: number; nodes: number[] } | null) { this.mark = m; this.paint(); }
   setTool(t: ToolKind | null) { this.tool = t; this.cursor(); }
   setView(v: Window, animate = false) {
     cancelAnimationFrame(this.anim);
@@ -125,9 +129,10 @@ export class SpaceTime {
     ctx.fillStyle = p.soft;
     ctx.font = font(13);
     ctx.textBaseline = 'middle';
+    this.labels = [];
     for (const t of major) {
-      const s = fmtTime(t, step), x = this.x(t), tw = ctx.measureText(s).width;
-      if (x + tw / 2 < w - 4) ctx.fillText(s, Math.max(GUTTER, x - tw / 2), 11);
+      const s = fmtTime(t, step), tw = ctx.measureText(s).width, x = Math.max(GUTTER, this.x(t) - tw / 2);
+      if (x + tw < w - 4) { ctx.fillText(s, x, 11); this.labels.push({ x, w: tw }); }
     }
 
     ctx.save();
@@ -384,6 +389,12 @@ export class SpaceTime {
     for (const s of [this.selection, this.hover]) this.drawEmphasis(ctx, tl, s);
     if (this.ghost) this.paintFault(ctx, this.ghost, this.ghost.at_us, this.ghost.at_us + this.ghost.dur_us, true);
 
+    if (this.mark && this.visible(this.mark.t, this.mark.t)) {
+      for (const n of this.mark.nodes) {
+        if (!tl.nodeIds.includes(n)) continue;
+        for (const [lw, c] of [[6, p.sheet], [2.5, p.ink]] as const) { ctx.lineWidth = lw; ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(this.x(this.mark.t), this.nodeY(n), 13, 0, 7); ctx.stroke(); }
+      }
+    }
     if (this.time >= this.view.t0 && this.time <= this.view.t1) {
       // Messages in flight right now, as dots on their lines.
       let n = 0;
@@ -400,7 +411,9 @@ export class SpaceTime {
       ctx.beginPath(); ctx.moveTo(x, 20); ctx.lineTo(x, hh - BOTTOM); ctx.stroke();
       ctx.font = font(13, 600);
       const s = fmtTime(Math.round(this.time / 100) * 100, 100), tw = ctx.measureText(s).width + 12, left = Math.min(Math.max(GUTTER, x - tw / 2), w - tw);
-      ctx.fillStyle = p.sheet; ctx.fillRect(left - 38, 1, tw + 76, 19); // hides axis labels it would cut
+      // Hide the axis labels it would cut, whole.
+      ctx.fillStyle = p.sheet;
+      for (const l of this.labels) if (l.x < left + tw + 6 && l.x + l.w > left - 6) ctx.fillRect(l.x - 1, 1, l.w + 2, 18);
       ctx.fillStyle = p.ink; ctx.fillRect(left, 1, tw, 20);
       ctx.fillStyle = p.bg; ctx.fillText(s, left + 6, 11.5);
     }

@@ -35,11 +35,12 @@ test('the correct engine reports what it did not find', async ({ page }) => {
   await ready(page, '?mock');
   await page.evaluate(() => { const s = document.querySelector<HTMLSelectElement>('#bug-select')!; s.value = ''; s.dispatchEvent(new Event('change')); });
   await expect(page.locator('#title')).toHaveText('This cluster is correct');
+  const shown = await seedOf(page);
   await page.click('#hunt');
   await expect(page.locator('#tried')).not.toHaveText('0');
   await page.waitForTimeout(300);
   await page.click('#hunt');
   await expect(page.locator('#title')).toHaveText(/^No violation in [\d,]+ seeds$/);
   await expect(page.locator('#body')).toContainText('evidence, not proof');
-  expect(await seedOf(page)).toBe('1');
+  expect(await seedOf(page)).toBe(shown);
 });

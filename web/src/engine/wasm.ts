@@ -1,5 +1,5 @@
-import type { BugInfo, HuntResult, Report, Scenario, ShrinkProgress } from '../types';
-import { EngineError, type EngineCore } from './core';
+import type { BugInfo, HuntResult, Report, Scenario, ShrinkProgress, Story } from '../types';
+import { EngineCrash, EngineError, type EngineCore } from './core';
 
 type Call = (ptr: number, len: number) => number;
 
@@ -8,7 +8,7 @@ export interface SbExports {
   memory: WebAssembly.Memory;
   sb_alloc(len: number): number;
   sb_free(ptr: number, len: number): void;
-  sb_generate: Call; sb_run: Call; sb_hunt: Call; sb_shrink_start: Call; sb_shrink_step: Call; sb_bugs: Call;
+  sb_generate: Call; sb_run: Call; sb_account: Call; sb_hunt: Call; sb_shrink_start: Call; sb_shrink_step: Call; sb_bugs: Call;
 }
 type Fn = Exclude<keyof SbExports, 'memory' | 'sb_alloc' | 'sb_free'>;
 
@@ -37,7 +37,7 @@ export class WasmCore implements EngineCore {
       x.sb_free(inPtr, bytes.length);
     } catch (e) {
       this.x = null; // after a trap the instance's state cannot be trusted
-      throw new EngineError(`The engine crashed in ${fn}: ${e instanceof Error ? e.message : String(e)}`);
+      throw new EngineCrash(`${fn}: ${e instanceof Error ? e.message : String(e)}`);
     }
     const value: unknown = JSON.parse(text);
     if (typeof value === 'object' && value !== null && 'error' in value) throw new EngineError(String(value.error));
@@ -47,6 +47,7 @@ export class WasmCore implements EngineCore {
   bugs() { return this.call('sb_bugs', undefined) as BugInfo[]; }
   generate(seed: string, bugs: string[]) { return this.call('sb_generate', { seed, bugs }) as Scenario; }
   run(s: Scenario) { return this.call('sb_run', s) as Report; }
+  account(s: Scenario) { return this.call('sb_account', s) as Story; }
   hunt(bugs: string[], from: string, count: number): HuntResult {
     const r = this.call('sb_hunt', { bugs, from, count }) as Partial<HuntResult>;
     return { tried: r.tried ?? count, found: r.found ?? null, rule: r.rule ?? null };

@@ -142,12 +142,33 @@ details summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
 .terms i { font-style: normal; font-weight: 600; font-size: 13px; line-height: 17px; min-width: 17px; padding: 0 3px; text-align: center; color: var(--on-term); }
 .status { font-size: 14px; color: var(--soft); margin-top: 14px; min-height: 1.45em; overflow-wrap: anywhere; }
 
+.desk { display: grid; grid-template-columns: minmax(0, 1fr); }
+.desk:has(> .story:not([hidden])) { grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; }
+/* The list takes the height of the diagram beside it and scrolls inside. */
+.story { display: flex; flex-direction: column; height: 0; min-height: 100%; }
+.setting { font-size: 13px; line-height: 1.35; color: var(--soft); margin: 2px 0 6px; }
+#beats { flex: 1; overflow-y: auto; position: relative; border-top: 1px solid var(--rule); scrollbar-width: thin; }
+.beat { display: grid; grid-template-columns: 62px 12px minmax(0, 1fr); gap: 6px; width: 100%; padding: 4px 6px 4px 0; border: 0; border-radius: 0; background: none; text-align: left; min-height: 0; font-size: 15px; line-height: 1.3; }
+.beat time { text-align: right; font-size: 13px; line-height: 1.5; color: var(--soft); }
+.beat i { width: 5px; height: 5px; margin: 7px auto 0; border-radius: 50%; background: var(--soft); }
+.beat[data-weight='turn'] i { width: 10px; height: 10px; margin-top: 5px; background: var(--ink); }
+.beat[data-weight='broken'] i { width: 12px; height: 12px; margin-top: 4px; border-radius: 0; background: var(--alarm); }
+.beat[data-weight='broken'] { color: var(--alarm); font-weight: 600; }
+.beat[data-weight='note'] { color: var(--soft); }
+.beat[data-later] { opacity: 0.55; }
+.beat[aria-current] { background: var(--field); box-shadow: inset 0 0 0 1px var(--ink); color: var(--ink); opacity: 1; }
+.beat[aria-current][data-weight='broken'] { color: var(--alarm); }
+#all-beats { margin-top: 6px; min-height: 30px; }
+.caption { display: none; }
+.shrinking { display: flex; align-items: flex-end; gap: 14px; margin-top: 8px; font-size: 15px; color: var(--soft); }
+.shrinking svg { flex: none; width: 300px; max-width: 55%; height: 44px; }
+.shrinking path { fill: color-mix(in oklab, var(--ink) 18%, transparent); stroke: var(--ink); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .lower { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 28px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .scroll { overflow-x: auto; }
 .cluster table { border-collapse: separate; border-spacing: 0 3px; width: 100%; table-layout: fixed; margin-top: 4px; }
 .cluster th { font-weight: 400; font-size: 13px; color: var(--soft); text-align: left; padding: 0 8px 0 0; white-space: nowrap; }
 .cluster .meta { width: 58px; }
-.cluster .role { width: 104px; }
+.cluster .role { width: 118px; }
 .cluster td { padding: 0 8px 0 0; white-space: nowrap; height: 38px; }
 .cluster td:first-child { font-weight: 600; font-size: 18px; }
 .cluster tr[data-culprit] td:first-child { color: var(--alarm); }
@@ -198,6 +219,11 @@ details summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
 .keyslist { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; }
 
 @media (max-width: 1180px) {
+  .desk:has(> .story:not([hidden])) { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .story { height: auto; min-height: 0; }
+  #beats { flex: none; max-height: 330px; }
+  /* The current line of the story, next to the picture; two lines are kept free so that nothing jumps. */
+  .caption { display: block; padding: 5px 16px; min-height: 52px; font-size: 16px; line-height: 21px; background: var(--ink); color: var(--bg); }
   .cols { grid-template-columns: 1fr 1fr; }
   .lower { grid-template-columns: minmax(0, 1fr); }
   .fault-list { max-height: none; }
@@ -215,7 +241,8 @@ details summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
   .top p { display: none; }
   .top nav { margin-left: auto; }
   .stage { padding: 16px 0 24px; }
-  .stage > *:not(.chart, .overview) { margin-left: 16px; margin-right: 16px; }
+  .stage > *:not(.desk), .transport, .story { margin-left: 16px; margin-right: 16px; }
+  .beat { padding: 9px 6px 9px 0; }
   .chart { height: 400px; }
   .verdict { min-height: 0; flex-direction: column; gap: 14px; }
   .ledger { width: 100%; order: 3; }
