@@ -69,6 +69,18 @@ for (const [i, variant] of variants.entries()) {
 }
 console.log(`${runs} reports identical (${(bytes / 1e6).toFixed(1)} MB); rules broken:`, broken);
 
+// The hashes the simulator's own tests pin.
+const pinned = readFileSync(`${root}/crates/sim/tests/golden.rs`, 'utf8')
+  .matchAll(/^ +\((\d+), "([a-z-]*)", 0x([0-9a-f]{16}), \d+\),$/gm);
+let golden = 0;
+for (const [, seed, bug, hash] of pinned) {
+  const report = wasm('sb_run', wasm('sb_generate', { seed, bugs: bug ? [bug] : [] }));
+  same(`golden hash of seed ${seed} with [${bug}]`, hash, JSON.parse(report).hash);
+  golden++;
+}
+if (!golden) throw new Error('found no golden hashes');
+console.log(`${golden} golden hashes reproduced`);
+
 for (const bug of ['skip-fsync', 'vote-stale-log', 'no-dedup']) {
   const expected = JSON.parse(native('hunt', '--bug', bug, '--threads', '2', '--json'));
   const { found, rule } = JSON.parse(wasm('sb_hunt', { bugs: [bug], from: '0', count: 100_000 }));
