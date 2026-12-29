@@ -15,12 +15,32 @@ sockets and fsync, and gets killed with `kill -9` for a living.
 
 ```
 $ splitbrain hunt --bug forget-vote
-@@HUNT@@
+broken   election-safety, by seed 17 after 18 runs (35.6 s simulated) in 0.0 s
+found    38 faults, 3 nodes, 4 clients, 48 ops, 1942 ms
+shrunk   3 faults, 3 nodes, 0 clients, 0 ops, 400 ms   (14178 runs)
+
+3 nodes, 3 faults, latency 10 ms, fsync 0.1 ms, seed 2508
+    0.000 ms  ⚡ {n3} is cut off from the others
+  175.914 ms  n2 stands for election in term 1
+  186.014 ms  n1 votes for n2 in term 1
+  196.114 ms  n2 becomes leader of term 1
+  200.000 ms  ⚡ {n3} is reconnected
+  200.000 ms  ⚡ {n2} is cut off from the others
+  200.000 ms  ⚡ n1 goes down
+  240.000 ms  ⚡ n1 comes back up
+  240.000 ms  n1 restarts in term 1
+  348.269 ms  n3 stands for election in term 1
+  358.269 ms  n1 votes for n3 in term 1
+  368.369 ms  n3 becomes leader of term 1
+  368.369 ms  ✗ election-safety violated
+
+election-safety violated at 368.369 ms
+nodes 2 and 3 both won term 1
 ```
 
 ## What it does
 
-- **Hunts.** Runs about @@RUNS4@@ whole-cluster scenarios per second on 4 cores (@@EVENTS4@@ million events), each with its own
+- **Hunts.** Runs about 4,900 whole-cluster scenarios per second on 4 cores (8.7 million events), each with its own
   mix of crashes, partitions, one-way links, torn writes, pauses, skewed clocks and membership changes.
 - **Judges.** Checks Raft's safety properties after every step, and at the end asks a
   [linearizability checker](crates/check) whether any order of operations explains what the clients saw.
@@ -33,7 +53,22 @@ $ splitbrain hunt --bug forget-vote
 
 Fourteen mistakes real implementations make, each one `if` away from correct code. Sizes are faults / nodes / client operations.
 
-@@ZOO@@
+| Bug | The mistake | Runs to find | As found | Shrunk |
+|---|---|--:|--:|--:|
+| `commit-prior-term` | commits an old entry by counting replicas (Figure 8) | 41 | 20 / 3 / 42 | 6 / 3 / 6 |
+| `forget-vote` | does not save who it voted for | 28 | 38 / 3 / 48 | 3 / 3 / 0 |
+| `skip-fsync` | answers before the data is on disk | 5 | 13 / 3 / 45 | 2 / 3 / 0 |
+| `vote-stale-log` | votes for candidates that miss entries | 4 | 13 / 3 / 66 | 2 / 3 / 0 |
+| `truncate-always` | cuts the log on every append | 34 | 11 / 3 / 52 | 1 / 3 / 1 |
+| `quorum-off-by-one` | counts half as a majority | 2 | 8 / 3 / 52 | 0 / 3 / 0 |
+| `optimistic-match` | trusts what it sent, not what was acknowledged | 13 | 6 / 3 / 48 | 1 / 3 / 2 |
+| `stale-read` | reads without checking that it still leads | 41 | 16 / 3 / 84 | 1 / 3 / 2 |
+| `lease-read` | trusts its own clock for reads | 100 | 24 / 3 / 192 | 3 / 3 / 16 |
+| `read-before-noop` | a new leader reads too early | 47 | 15 / 3 / 108 | 1 / 3 / 2 |
+| `no-dedup` | applies a retry twice | 1 | 7 / 3 / 65 | 0 / 1 / 2 |
+| `snapshot-drops-sessions` | forgets which retries it has seen | 5 | 11 / 3 / 66 | 1 / 3 / 2 |
+| `accept-torn-writes` | ignores checksums on recovery | 19 | 17 / 3 / 90 | 1 / 3 / 1 |
+| `early-reconfig` | changes members too early (2015) | 315 | 29 / 4 / 32 | 4 / 4 / 0 |
 
 *Medians over 11 hunts per bug, shrink sizes over 5: `splitbrain zoo`. Bugs that random faults rarely reach
 get a [profile](crates/sim/src/generate.rs) with suitable cluster sizes and fault rates, never a script or a chosen victim.*
@@ -47,7 +82,7 @@ A test that is green proves little until you know what would turn it red.
 
 | Question | Evidence | Reproduce |
 |---|---|---|
-| Is the correct version correct? | @@SOAK@@ | `splitbrain soak --seeds 2000000` |
+| Is the correct version correct? | 2,000,000 random scenarios (39 simulated days) without a violation, in 8 minutes on 3 threads. A nightly job tries fresh seeds. | `splitbrain soak --from 5000000 --seeds 2000000` |
 | Does it catch bugs nobody designed it for? | An independent pass planted 37 subtle mistakes in the engine. The simulator noticed **27** at first contact. The survivors showed what was missing; it now notices 33. The first number is the fairer estimate. | `scripts/mutants.py` |
 | Are the finds real? | For every bug, 200 failing seeds were rerun with only the bug removed. All passed. | see [DESIGN](docs/DESIGN.md) |
 | Can the checker be trusted? | It agrees with a brute-force search on 150,000 random histories in the test suite. | `cargo test --release -p sb-check` |
