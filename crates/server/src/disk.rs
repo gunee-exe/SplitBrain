@@ -167,7 +167,11 @@ fn create_dir(dir: &Path) -> io::Result<()> {
     };
     if !dir.is_dir() {
         create_dir(parent)?;
-        fs::create_dir(dir)?;
+        match fs::create_dir(dir) {
+            // Another server, started at the same moment, needed the same parent.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && dir.is_dir() => {}
+            created => created?,
+        }
     }
     // Even if it exists: whoever created it may have been killed right after.
     File::open(parent)?.sync_all()
