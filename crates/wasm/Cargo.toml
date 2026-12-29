@@ -1,0 +1,19 @@
+[package]
+name = "sb-wasm"
+description = "Browser bindings (raw C ABI, no wasm-bindgen)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sb-raft.workspace = true
+sb-sim.workspace = true
+sb-explore.workspace = true
+serde.workspace = true
+serde_json.workspace = true

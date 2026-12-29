@@ -1,0 +1,11 @@
+[package]
+name = "sb-raft"
+description = "Sans-I/O Raft consensus core with a switchable zoo of real-world bugs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

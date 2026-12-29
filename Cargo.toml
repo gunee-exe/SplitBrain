@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.89"
+
+[workspace.dependencies]
+sb-raft = { path = "crates/raft" }
+sb-kv = { path = "crates/kv" }
+sb-storage = { path = "crates/storage" }
+sb-replica = { path = "crates/replica" }
+sb-check = { path = "crates/check" }
+sb-sim = { path = "crates/sim" }
+sb-explore = { path = "crates/explore" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+debug = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.wasm]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 0
+strip = true

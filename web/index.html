@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>splitbrain</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A deterministic Raft simulator in the browser. Switch on a classic consensus bug, hunt for a seed that exposes it, shrink the failure and scrub through it.">
+  <meta name="claude:search" content="A deterministic Raft consensus simulator that runs in the browser. Pick a classic consensus bug, hunt through random seeds for a run that exposes it, watch the failure shrink to a few faults, and scrub through a space-time diagram of the cluster. Faults such as crashes and partitions can be drawn on by hand.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316201a'/%3E%3Cpath d='M4 11h11M4 21h24M17 5l-3 22' stroke='%23eaf1e5' stroke-width='3' fill='none'/%3E%3C/svg%3E">
+</head>
+<body>
+  <a class="skip" href="#stage">Skip to the diagram</a>
+  <div id="mock" class="mock" role="note" hidden><b>Mock data.</b> These traces come from a scripted toy, not from the splitbrain engine. Remove <code>?mock</code> from the address for the real one.</div>
+  <header class="top">
+    <a class="brand" href="#" aria-label="splitbrain, start over">
+      <svg viewBox="0 0 34 22" width="34" height="22" aria-hidden="true"><path d="M1 6h13M20 6h13M1 16h32M18.5 1l-4 20" /></svg>
+      <span>splitbrain</span>
+    </a>
+    <p>A Raft cluster in your browser, built to be broken</p>
+    <nav>
+      <a href="#how">How it works</a>
+      <button id="theme" type="button" class="quiet">Dark</button>
+      <button id="copy" type="button">Copy link</button>
+    </nav>
+  </header>
+
+  <main>
+    <aside class="rail" aria-label="Choose and hunt">
+      <h2>Plant a bug</h2>
+      <label class="pick" for="bug-select"><span class="sr">Bug</span><select id="bug-select"></select></label>
+      <div id="bugs" class="bugs" role="radiogroup" aria-label="Bug to plant"></div>
+      <p id="bug-about" class="about"></p>
+      <button id="hunt" type="button" class="go"><span>Hunt</span><kbd>H</kbd></button>
+      <button id="sandbox" type="button" class="wide">Break it yourself</button>
+      <details id="knobs"><summary>Settings</summary><div class="knobs" id="knob-fields"></div></details>
+    </aside>
+
+    <section class="stage" id="stage" aria-label="Simulation">
+      <div class="verdict" id="verdict" data-tone="idle">
+        <div class="say">
+          <h1 id="title">Starting the engine…</h1>
+          <p id="body"></p>
+          <div id="shrinking" class="shrinking" hidden><svg id="stairs" aria-hidden="true"></svg><span id="runs"></span></div>
+          <ol id="culprits" class="culprits"></ol>
+        </div>
+        <div class="acts" id="acts"></div>
+        <table class="ledger" id="ledger" hidden></table>
+      </div>
+
+      <div class="bench" role="toolbar" aria-label="Diagram tools">
+        <div class="tools" id="tools" role="group" aria-label="Draw a fault"></div>
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button type="button" id="undo" title="Undo edit (Ctrl+Z)" disabled>Undo</button>
+          <button type="button" id="zout" aria-label="Zoom out" title="Zoom out (−)">−</button>
+          <button type="button" id="zin" aria-label="Zoom in" title="Zoom in (+)">+</button>
+          <button type="button" id="zall" title="Show the whole run (0)">Whole run</button>
+          <button type="button" id="zfocus" title="Show the failure (F)">Failure</button>
+        </div>
+      </div>
+      <div class="desk">
+      <div class="sheet">
+      <div class="chart" id="chart">
+        <canvas id="base" aria-hidden="true"></canvas>
+        <canvas id="over" tabindex="0" role="img" aria-label="Space-time diagram"></canvas>
+        <div id="tip" class="tip" hidden></div>
+        <p id="hint" class="hint" role="status" hidden></p>
+        <div id="hunting" class="hunting" hidden>
+          <canvas id="field" aria-hidden="true"></canvas>
+          <div class="count"><strong id="tried">0</strong><span id="rate"></span></div>
+        </div>
+      </div>
+      <p id="caption" class="caption" aria-hidden="true" hidden></p>
+      <canvas id="overview" class="overview" tabindex="0" role="slider" aria-label="Time"></canvas>
+      <div class="transport">
+        <div class="keys">
+          <button type="button" id="back" aria-label="Previous event" title="Previous event (←)"><svg viewBox="0 0 16 16"><path d="M12 3L5 8l7 5zM3 3h1.6v10H3z"/></svg></button>
+          <button type="button" id="play" class="play" title="Play or pause (Space)"><svg viewBox="0 0 16 16"><path d="M4 2.5l9 5.5-9 5.5z"/></svg><span>Play</span></button>
+          <button type="button" id="fwd" aria-label="Next event" title="Next event (→)"><svg viewBox="0 0 16 16"><path d="M4 3l7 5-7 5zM11.4 3H13v10h-1.6z"/></svg></button>
+        </div>
+        <output id="now" class="now" aria-live="off"></output>
+        <label class="speed">Speed <select id="speed"></select></label>
+        <ul class="legend" aria-label="Legend">
+          <li><i class="k leader"></i>leader</li><li><i class="k cand"></i>candidate</li><li><i class="k follower"></i>follower</li><li><i class="k down"></i>down</li>
+          <li><i class="k lost">×</i>message lost</li><li class="terms">term <span id="term-key"></span></li>
+        </ul>
+      </div>
+      </div>
+      <section class="story" id="story" aria-labelledby="story-h" hidden>
+        <h2 id="story-h">What happened</h2>
+        <p id="setting" class="setting"></p>
+        <ol id="beats"></ol>
+        <button type="button" id="all-beats" hidden></button>
+      </section>
+      </div>
+      <div class="lower">
+        <section class="cluster" aria-labelledby="cluster-h">
+          <h2 id="cluster-h">Cluster at this moment</h2>
+          <div class="scroll" id="cluster"></div>
+          <p class="note"><i class="cell-key done"></i>committed <i class="cell-key open"></i>not committed yet <i class="cell-key bad"></i>committed differently on two nodes</p>
+        </section>
+        <section class="side">
+          <div class="tabs" role="tablist" aria-label="Details">
+            <button type="button" role="tab" id="tab-faults" aria-controls="faults" aria-selected="true">Faults</button>
+            <button type="button" role="tab" id="tab-events" aria-controls="events" aria-selected="false" tabindex="-1">Events</button>
+          </div>
+          <div id="faults" role="tabpanel" aria-labelledby="tab-faults"></div>
+          <div id="events" role="tabpanel" aria-labelledby="tab-events" hidden></div>
+        </section>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+  </main>
+
+  <section class="how" id="how" aria-labelledby="how-h">
+    <h2 id="how-h">How it works</h2>
+    <div class="cols">
+      <div><h3>Raft in a minute</h3>
+        <p>A few machines keep identical copies of a log. One of them, the leader, takes the writes and sends them to the others. An entry is committed once a majority has it. If the leader goes quiet, the others hold an election, and each election starts a new, numbered term.</p>
+        <p>The hard part is what happens when machines crash, clocks drift and messages get lost in the middle of all that.</p></div>
+      <div><h3>One seed, one history</h3>
+        <p>The network, the disks, the clocks and the clients are all simulated, and every random choice comes from the seed. The same seed gives the same run, event for event. So a failure found once can be replayed, edited and shared as a link.</p>
+        <p>After a failure is found, the shrinker keeps removing faults, clients and time for as long as the same rule still breaks. What remains is the part that matters.</p></div>
+      <div><h3>Reading the diagram</h3>
+        <p>Time runs to the right and every node has its own line. A thick bar is a leader, a hatched one a candidate (light hatching: still asking whether it could win), a thin line a follower, a dotted line a node that is down. The colour is the term. Slanted lines are messages, from sender to receiver; a × marks one that never arrived. The top lines are the clients and their requests.</p></div>
+      <div><h3>Keyboard</h3>
+        <dl class="keyslist">
+          <dt><kbd>Space</kbd></dt><dd>play or pause</dd>
+          <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>previous, next event</dd>
+          <dt><kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd></dt><dd>previous, next turning point</dd>
+          <dt><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></dt><dd>zoom, whole run</dd>
+          <dt><kbd>F</kbd></dt><dd>go to the failure</dd>
+          <dt><kbd>H</kbd></dt><dd>hunt, or stop hunting</dd>
+          <dt><kbd>Del</kbd></dt><dd>delete the selected fault</dd>
+          <dt><kbd>Esc</kbd></dt><dd>put the tool down, deselect</dd>
+        </dl></div>
+    </div>
+  </section>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

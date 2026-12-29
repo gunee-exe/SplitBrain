@@ -1,0 +1,83 @@
+{
+ "scenario": {
+  "seed": "18446744073709551615",
+  "nodes": 5,
+  "clients": 2,
+  "ops_per_client": 3,
+  "keys": 1,
+  "horizon_ms": 900,
+  "net": {
+   "min_us": 1000,
+   "max_us": 20000,
+   "drop_ppm": 5000,
+   "dup_ppm": 1
+  },
+  "disk": {
+   "min_us": 100,
+   "max_us": 5000
+  },
+  "snapshot_every": 4,
+  "max_batch": 2,
+  "bugs": [
+   "stale-read",
+   "no-dedup"
+  ],
+  "faults": [
+   {
+    "at_us": 1,
+    "dur_us": 2,
+    "kind": "crash",
+    "node": 1
+   },
+   {
+    "at_us": 100000,
+    "dur_us": 300000,
+    "kind": "partition",
+    "group": [
+     1,
+     2
+    ]
+   },
+   {
+    "at_us": 150000,
+    "dur_us": 50000,
+    "kind": "cut-link",
+    "from": 3,
+    "to": 4
+   },
+   {
+    "at_us": 200000,
+    "dur_us": 50000,
+    "kind": "pause",
+    "node": 2
+   },
+   {
+    "at_us": 250000,
+    "dur_us": 50000,
+    "kind": "clock-rate",
+    "node": 3,
+    "permille": 2500
+   },
+   {
+    "at_us": 300000,
+    "dur_us": 50000,
+    "kind": "slow",
+    "node": 4,
+    "extra_us": 60000
+   },
+   {
+    "at_us": 350000,
+    "dur_us": 50000,
+    "kind": "add-node",
+    "node": 6
+   },
+   {
+    "at_us": 400000,
+    "dur_us": 50000,
+    "kind": "remove-node",
+    "node": 5
+   }
+  ]
+ },
+ "payload": "eyJzZWVkIjoiMTg0NDY3NDQwNzM3MDk1NTE2MTUiLCJub2RlcyI6NSwiY2xpZW50cyI6Miwib3BzX3Blcl9jbGllbnQiOjMsImtleXMiOjEsImhvcml6b25fbXMiOjkwMCwibmV0Ijp7Im1pbl91cyI6MTAwMCwibWF4X3VzIjoyMDAwMCwiZHJvcF9wcG0iOjUwMDAsImR1cF9wcG0iOjF9LCJkaXNrIjp7Im1pbl91cyI6MTAwLCJtYXhfdXMiOjUwMDB9LCJzbmFwc2hvdF9ldmVyeSI6NCwibWF4X2JhdGNoIjoyLCJidWdzIjpbInN0YWxlLXJlYWQiLCJuby1kZWR1cCJdLCJmYXVsdHMiOlt7ImF0X3VzIjoxLCJkdXJfdXMiOjIsImtpbmQiOiJjcmFzaCIsIm5vZGUiOjF9LHsiYXRfdXMiOjEwMDAwMCwiZHVyX3VzIjozMDAwMDAsImtpbmQiOiJwYXJ0aXRpb24iLCJncm91cCI6WzEsMl19LHsiYXRfdXMiOjE1MDAwMCwiZHVyX3VzIjo1MDAwMCwia2luZCI6ImN1dC1saW5rIiwiZnJvbSI6MywidG8iOjR9LHsiYXRfdXMiOjIwMDAwMCwiZHVyX3VzIjo1MDAwMCwia2luZCI6InBhdXNlIiwibm9kZSI6Mn0seyJhdF91cyI6MjUwMDAwLCJkdXJfdXMiOjUwMDAwLCJraW5kIjoiY2xvY2stcmF0ZSIsIm5vZGUiOjMsInBlcm1pbGxlIjoyNTAwfSx7ImF0X3VzIjozMDAwMDAsImR1cl91cyI6NTAwMDAsImtpbmQiOiJzbG93Iiwibm9kZSI6NCwiZXh0cmFfdXMiOjYwMDAwfSx7ImF0X3VzIjozNTAwMDAsImR1cl91cyI6NTAwMDAsImtpbmQiOiJhZGQtbm9kZSIsIm5vZGUiOjZ9LHsiYXRfdXMiOjQwMDAwMCwiZHVyX3VzIjo1MDAwMCwia2luZCI6InJlbW92ZS1ub2RlIiwibm9kZSI6NX1dfQ"
+}
