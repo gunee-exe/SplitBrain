@@ -228,7 +228,10 @@ function adopt(r: Report, place: Place, ms: number, t?: number | null) {
   overview.setTimeline(tl);
   overview.setView(chart.view);
   chart.setSelection(selection);
-  seek(t ?? (place === 'keep' ? time : (tl.moment ?? 0)));
+  // Many lanes need more room than the window suggests.
+  $('chart').style.minHeight = `${Math.min(640, 48 + tl.clientIds.length * 18 + tl.nodeIds.length * 48)}px`;
+  // A run without a failure is shown from its end, with the logs filled in.
+  seek(t ?? (place === 'keep' ? time : (tl.moment ?? tl.end)));
   drawVerdict();
   drawAbout();
   drawFaultPanel();
@@ -388,7 +391,7 @@ function drawStairs(points: [number, number][], runs: number, lastWin: number) {
   svg.setAttribute('viewBox', '0 0 300 44');
   svg.setAttribute('preserveAspectRatio', 'none');
   path.setAttribute('d', `${d}H300V44Z`);
-  $('runs').textContent = runs - lastWin > 800 ? `${int(runs)} runs. Making sure nothing smaller fails.` : `${int(runs)} runs, ${int(points.length - 1)} times a smaller run still failed.`;
+  $('runs').textContent = runs - lastWin > 800 ? `${int(runs)} runs. Making sure nothing smaller fails.` : `${int(runs)} run${runs === 1 ? '' : 's'}${points.length > 1 ? `, made smaller ${int(points.length - 1)} time${points.length === 2 ? '' : 's'}` : ''}.`;
 }
 
 async function shrink(s: Scenario, underWay = false) {
@@ -447,7 +450,7 @@ async function sandbox() {
     ? { title: 'Your turn: bring the bug out', body: `This cluster runs with “${bugTitle(bug).toLowerCase()}” planted and no faults. Draw some, and see whether a rule breaks.` }
     : { title: 'Your turn: break the correct one', body: 'No bug is planted and no fault is placed. Cut, crash and freeze what you like: every edit runs the whole thing again. If a rule breaks here, you have found a real bug.' };
   past.length = 0;
-  await show({ ...s, faults: [], horizon_ms: Math.min(s.horizon_ms, 3000) }, 'whole', 0);
+  await show({ ...s, faults: [], horizon_ms: Math.min(s.horizon_ms, 3000) }, 'whole');
   setTool('partition');
 }
 
@@ -684,7 +687,7 @@ async function invite() {
       : { title: 'This cluster is correct', body: 'No bug is planted here. Hunt through random faults anyway, or draw your own and try to break it.' };
     if (r.violation) headline = null;
     ledger(sizeOf(r.scenario), null);
-    present(r, 'whole', took, null, 0);
+    present(r, 'whole', took, null);
   } catch (e) { problem(e); }
 }
 

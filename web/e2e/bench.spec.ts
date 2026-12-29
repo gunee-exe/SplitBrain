@@ -44,6 +44,7 @@ test('faults can be drawn, moved, edited, deleted and undone', async ({ page }) 
 test('keyboard steps, seeks and switches to the text view', async ({ page }) => {
   await ready(page, '?mock');
   await page.locator('#over').focus();
+  await page.keyboard.press('Home');
   await page.keyboard.press('Shift+ArrowRight');
   const a = await page.locator('#now').textContent();
   expect(a).not.toBe('0');
