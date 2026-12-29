@@ -1,0 +1,26 @@
+# Correct Raft against a fresh range of seeds every night. Any violation is a real bug.
+name: soak
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: How many seeds
+        default: "2000000"
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p sb-explore
+      - name: Soak
+        env:
+          SEEDS: ${{ inputs.seeds || '2000000' }}
+          RUN: ${{ github.run_number }}
+        run: ./target/release/splitbrain soak --from "$((RUN * 100000000))" --seeds "$SEEDS"
