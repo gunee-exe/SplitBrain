@@ -65,6 +65,12 @@ impl Promise {
         }
     }
 
+    /// Whether the log got shorter for no reason. An entry only has to go if its predecessors are
+    /// replaced; the new ones are of another term, or there would be two leaders in one.
+    pub fn lost_entries_since(self, before: Promise) -> bool {
+        self.last_term == before.last_term && self.last_index < before.last_index
+    }
+
     /// Whether a crash on the way from `before` to `after` can leave this. The hard state and the
     /// log may take the step in separate records, but nothing else lies in between.
     pub fn is_between(self, before: Promise, after: Promise) -> bool {
@@ -264,6 +270,20 @@ mod tests {
         assert!(state(2, Some(1), 0, 0).is_between(before, after));
         assert!(!state(2, None, 2, 1).is_between(before, after));
         assert!(!state(1, Some(1), 0, 0).is_between(before, after));
+    }
+
+    #[test]
+    fn a_log_does_not_shrink_within_a_term() {
+        let ends_at = |last_term, last_index| Promise {
+            term: 9,
+            vote: None,
+            last_term,
+            last_index,
+        };
+        assert!(ends_at(4, 7).lost_entries_since(ends_at(4, 8)));
+        assert!(!ends_at(4, 8).lost_entries_since(ends_at(4, 8)));
+        assert!(!ends_at(5, 7).lost_entries_since(ends_at(4, 8)));
+        assert!(!ends_at(3, 7).lost_entries_since(ends_at(4, 8)));
     }
 
     #[test]

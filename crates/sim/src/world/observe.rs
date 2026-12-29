@@ -112,7 +112,16 @@ impl World<'_> {
             rec.check(now, outcome);
         }
         node.led = leads;
-        node.promised = Some(Promise::of(replica));
+        let promise = Promise::of(replica);
+        let before = node.promised.replace(promise);
+        if self.bugs.is_empty() && before.is_some_and(|b| promise.lost_entries_since(b)) {
+            let finding = Finding {
+                rule: Rule::LogMatching,
+                detail: format!("node {id} dropped entries that nothing contradicts"),
+                nodes: vec![id],
+            };
+            rec.check(now, Err(finding));
+        }
 
         let snapshot = replica.snapshot_index();
         if snapshot != node.seen_snapshot {
