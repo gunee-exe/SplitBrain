@@ -19,7 +19,9 @@ def copy(scratch):
     crates = scratch / "crates"
     shutil.rmtree(crates, ignore_errors=True)
     for crate in CRATES:
-        shutil.copytree(ROOT / "crates" / crate, crates / crate)
+        # `shutil.copy` leaves the modification time behind, which cargo would take for a sign
+        # that nothing changed since the last mutant.
+        shutil.copytree(ROOT / "crates" / crate, crates / crate, copy_function=shutil.copy)
     for name in ["Cargo.toml", "Cargo.lock"]:
         shutil.copy(ROOT / name, scratch / name)
 
