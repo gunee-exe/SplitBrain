@@ -22,7 +22,7 @@ fn a_lost_write_can_be_followed_from_log_to_crash_to_verdict() {
             .unwrap_or_else(|| panic!("{needle:?} is not in\n{story}"))
     };
     let leads = position("becomes leader of term 1");
-    let crash = position("loses power");
+    let crash = position("goes down");
     let restart = position("restarts in term");
     let verdict = position("✗ leader-completeness violated");
     assert!(

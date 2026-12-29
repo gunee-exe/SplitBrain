@@ -51,7 +51,7 @@ fn a_hunt_ends_in_an_explanation_and_ways_to_see_it_again() {
     let text = stdout(&output);
     assert_eq!(code(&output), 0, "{text}");
     for expected in [
-        "loses power",
+        "goes down",
         "✗ ",
         " violated at ",
         "https://example.org/#s=",

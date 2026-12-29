@@ -606,8 +606,8 @@ fn affected(fault: &Fault) -> Vec<u64> {
 fn describe_fault(fault: &Fault, on: bool) -> String {
     let (starts, ends) = match &fault.kind {
         FaultKind::Crash { node } => (
-            format!("n{node} loses power"),
-            format!("n{node} gets its power back"),
+            format!("n{node} goes down"),
+            format!("n{node} comes back up"),
         ),
         FaultKind::Partition { group } => (
             format!("{} is cut off from the others", ids(group)),
