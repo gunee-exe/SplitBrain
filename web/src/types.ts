@@ -78,6 +78,11 @@ export interface Report {
   trace: TraceEvent[];
 }
 
+export type Weight = 'note' | 'turn' | 'broken';
+/** One line of the run retold, from `sb_account`. */
+export interface Beat { t: number; text: string; kind: string; weight: Weight; nodes: number[]; op: number | null }
+export interface Story { setting: string; beats: Beat[] }
+
 export interface BugInfo { name: string; describe: string }
 export interface HuntResult { tried: number; found: Scenario | null; rule: string | null }
 export interface ShrinkProgress { done: boolean; scenario: Scenario; runs: number; size?: unknown }

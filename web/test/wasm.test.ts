@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EngineError } from '../src/engine/core';
+import { EngineCrash, EngineError } from '../src/engine/core';
 import { WasmCore, type SbExports } from '../src/engine/wasm';
 import { scenario } from './helpers';
 
@@ -27,7 +27,7 @@ function fakeWasm(reply: (fn: string, input: unknown) => unknown, opts: { grow?:
   const exports = {
     memory, sb_alloc: alloc,
     sb_free: (p: number, len: number) => { if (live.get(p) !== len) throw new Error(`bad free ${p} ${len}`); live.delete(p); },
-    ...Object.fromEntries(['sb_generate', 'sb_run', 'sb_hunt', 'sb_shrink_start', 'sb_shrink_step', 'sb_bugs'].map((f) => [f, call(f)])),
+    ...Object.fromEntries(['sb_generate', 'sb_run', 'sb_account', 'sb_hunt', 'sb_shrink_start', 'sb_shrink_step', 'sb_bugs'].map((f) => [f, call(f)])),
   } as unknown as SbExports;
   return { exports, live, calls };
 }
@@ -53,11 +53,13 @@ describe('WasmCore marshalling', () => {
     const c = new WasmCore(() => w.exports);
     expect(c.hunt(['a'], '7', 5)).toEqual({ tried: 5, found: null, rule: null });
     c.run(scenario());
+    c.account(scenario());
     c.shrinkStart(scenario());
     c.shrinkStep(3);
     expect(w.calls).toEqual([
       { fn: 'sb_hunt', input: { bugs: ['a'], from: '7', count: 5 } },
       { fn: 'sb_run', input: scenario() },
+      { fn: 'sb_account', input: scenario() },
       { fn: 'sb_shrink_start', input: { scenario: scenario() } },
       { fn: 'sb_shrink_step', input: { budget: 3 } },
     ]);
@@ -74,7 +76,7 @@ describe('WasmCore marshalling', () => {
       if (made++ === 0) w.exports.sb_bugs = () => { throw new WebAssembly.RuntimeError('unreachable'); };
       return w.exports;
     });
-    expect(() => core.bugs()).toThrow(/crashed.*unreachable/);
+    expect(() => core.bugs()).toThrow(EngineCrash);
     expect(core.bugs()[0]!.name).toBe('ok');
     expect(made).toBe(2);
   });

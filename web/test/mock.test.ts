@@ -42,6 +42,11 @@ describe('MockCore fixture', () => {
     expect(s.faults.length).toBeLessThanOrEqual(h.found!.faults.length);
     expect(after.trace.length).toBeLessThan(before.trace.length);
   });
+  it('tells its runs in order, ending with the violation', () => {
+    const h = core.hunt(['quorum-off-by-one'], '0', 3000), told = core.account(h.found!);
+    expect(told.beats.map((b) => b.t)).toEqual(told.beats.map((b) => b.t).sort((a, b) => a - b));
+    expect(told.beats.at(-1)).toMatchObject({ weight: 'broken', kind: 'violation' });
+  });
   it('keeps committed prefixes identical across nodes without a bug', () => {
     const r = core.run(core.generate('5', []));
     const tl = buildTimeline(r);

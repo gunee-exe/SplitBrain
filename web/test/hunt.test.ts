@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { EngineCrash } from '../src/engine/core';
 import { SeedAllocator, runHunt, type HuntEngine } from '../src/engine/hunt';
 import type { HuntResult } from '../src/types';
 import { scenario } from './helpers';
@@ -64,6 +65,31 @@ describe('runHunt', () => {
     expect(r.stopped).toBe('aborted');
     expect(r.tried).toBe(ticks.at(-1));
     expect(ticks).toEqual([...ticks].sort((a, b) => a - b));
+  });
+  it('names the first seed that crashes the engine, wherever it sits in its batch', async () => {
+    for (const bad of [0n, 1n, 77n, 499n]) {
+      const seen = { calls: 0 };
+      const engine: HuntEngine = {
+        async hunt(_b, from, count) {
+          seen.calls++;
+          const at = bad - BigInt(from);
+          if (at >= 0n && at < BigInt(count)) throw new EngineCrash('trap');
+          return { tried: count, found: null, rule: null };
+        },
+      };
+      const r = await runHunt({ engines: [engine, engine], bugs: [], from: '0', limit: 500 });
+      expect(r).toMatchObject({ stopped: 'crashed', crashed: String(bad), found: null });
+      expect(seen.calls).toBeLessThan(200);
+    }
+  });
+  it('prefers a failing seed below a crashing one', async () => {
+    const engine: HuntEngine = {
+      async hunt(_b, from, count) {
+        if (BigInt(from) <= 2n && 2n < BigInt(from) + BigInt(count)) return { tried: 1, found: scenario({ seed: '2' }), rule: 'x' };
+        throw new EngineCrash('trap');
+      },
+    };
+    expect((await runHunt({ engines: [engine, engine], bugs: [], from: '0', limit: 100 })).found?.seed).toBe('2');
   });
   it('does not swallow an engine failure', async () => {
     const broken: HuntEngine = { hunt: () => Promise.reject(new Error('trap')) };
