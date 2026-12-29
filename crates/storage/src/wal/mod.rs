@@ -38,6 +38,8 @@ const FIRST_SEGMENT: u64 = 1;
 #[derive(Debug)]
 pub struct Wal {
     segment: u64,
+    /// Its file name, kept because every append needs it.
+    file: String,
     /// Length of the current segment.
     len: u64,
     /// Everything in the segment has been synced and no barrier says so yet.
@@ -109,6 +111,7 @@ impl Wal {
     fn durable_segment(segment: u64, len: u64, position: Position) -> Wal {
         Wal {
             segment,
+            file: file_name(segment),
             len,
             barrier_due: true,
             obsolete: Vec::new(),
@@ -143,7 +146,7 @@ impl Wal {
         }
         bytes.extend(record::encode_batch(hard, entries)?);
 
-        self.write(disk, self.segment, &bytes)?;
+        self.write(disk, &bytes)?;
         self.len += bytes.len() as u64;
         self.barrier_due = false;
         self.position = position;
@@ -170,9 +173,10 @@ impl Wal {
             .ok_or(refused("out of segment ids"))?;
         let bytes = record::encode_checkpoint(next, hard, Some(snap), tail)?;
 
-        self.write(disk, next, &bytes)?;
         self.obsolete.push(self.segment);
         self.segment = next;
+        self.file = file_name(next);
+        self.write(disk, &bytes)?;
         self.len = bytes.len() as u64;
         self.barrier_due = false;
         self.position = position;
@@ -190,9 +194,10 @@ impl Wal {
         Ok(())
     }
 
-    fn write<D: Disk>(&mut self, disk: &mut D, segment: u64, bytes: &[u8]) -> io::Result<()> {
+    /// Appends to the current segment.
+    fn write<D: Disk>(&mut self, disk: &mut D, bytes: &[u8]) -> io::Result<()> {
         self.broken = true;
-        disk.append(&file_name(segment), bytes)?;
+        disk.append(&self.file, bytes)?;
         self.broken = false;
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Records and their framing: `[len u32][crc32 u32][payload]`, payload = `[kind u8][body]`.
 //!
 //! A record is the unit of atomicity: after a crash it is either there or not.
-use crate::codec::{entries, put_entries, put_snapshot, snapshot};
+use crate::codec::{entries, put_entries, put_snapshot, snapshot, TYPICAL_SIZE};
 use crate::crc32::crc32;
 use sb_kv::wire::{CodecError, Reader, Result, Writer};
 use sb_raft::{Entry, HardState, Snapshot};
@@ -69,7 +69,7 @@ pub(super) fn encode_barrier(at: u64) -> io::Result<Vec<u8>> {
 }
 
 fn frame(put: impl FnOnce(&mut Writer)) -> io::Result<Vec<u8>> {
-    let mut w = Writer::default();
+    let mut w = Writer::with_capacity(TYPICAL_SIZE);
     w.raw(&[0; HEADER]);
     put(&mut w);
     let mut bytes = w.into_bytes();

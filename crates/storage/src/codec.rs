@@ -52,8 +52,11 @@ pub fn decode_reply(bytes: &[u8]) -> Result<Reply> {
     Reader::decode_all(bytes, Reader::reply)
 }
 
+/// Enough for a command with a short key and value, or any message without entries.
+pub(crate) const TYPICAL_SIZE: usize = 128;
+
 fn encode(put: impl FnOnce(&mut Writer)) -> Vec<u8> {
-    let mut w = Writer::default();
+    let mut w = Writer::with_capacity(TYPICAL_SIZE);
     put(&mut w);
     w.into_bytes()
 }

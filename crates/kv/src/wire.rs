@@ -49,6 +49,14 @@ pub struct Writer {
 }
 
 impl Writer {
+    /// For callers that know roughly how much is coming. Growing from nothing is a good part of
+    /// the cost of encoding something small.
+    pub fn with_capacity(bytes: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(bytes),
+        }
+    }
+
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }
