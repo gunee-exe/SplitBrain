@@ -6,7 +6,9 @@
 //! (one fault less, fewer nodes, fewer operations, …) and looks for a seed, and for times at
 //! which the remaining faults strike, that break the same rule within it. This is a hunt, but
 //! in a space so small that a few hundred tries go a long way.
-use super::simplify::{fewer_features, fewer_nodes, with};
+use super::simplify::{
+    fewer_features, fewer_nodes, set_fsync, set_latency, with, FSYNCS, LATENCIES,
+};
 use super::{Candidates, Size};
 use sb_sim::{Fault, Scenario};
 
@@ -20,8 +22,6 @@ fn draws(shape: &Scenario) -> u64 {
     }
 }
 
-/// One in four (2 bits) draws keeps the times of the faults, in case they are what matters.
-const KEEP_TIMES_BITS: u32 = 2;
 const GRID_US: u64 = 50_000;
 const DURATIONS_US: [u64; 4] = [50_000, 100_000, 200_000, 400_000];
 
@@ -31,7 +31,7 @@ pub(super) fn redraw(s: &Scenario) -> Candidates {
         .chain(one_fault_less(s))
         .chain(fewer_nodes(s))
         .chain(fewer_operations(s))
-        .chain(half_as_long(s));
+        .chain(sooner_over(s));
     Box::new(shapes.flat_map(|shape| (0..draws(&shape)).map(move |seed| draw(&shape, seed))))
 }
 
@@ -44,11 +44,21 @@ fn one_fault_less(s: &Scenario) -> impl Iterator<Item = Scenario> {
     })
 }
 
-fn half_as_long(s: &Scenario) -> Option<Scenario> {
+/// Half as long, or three quarters.
+fn sooner_over(s: &Scenario) -> impl Iterator<Item = Scenario> {
+    const STEP_MS: u32 = 50;
     // Below this there is no time to elect a leader and do something to it.
     const WORTHWHILE_MS: u32 = 400;
-    let half = s.horizon_ms.div_ceil(100) * 50;
-    (s.horizon_ms > WORTHWHILE_MS).then(|| with(s, |s| s.horizon_ms = half))
+    let s = s.clone();
+    let quarter = s.horizon_ms / 4;
+    [2, 3]
+        .into_iter()
+        .filter(move |_| quarter * 4 > WORTHWHILE_MS)
+        .map(move |n| {
+            with(&s, |s| {
+                s.horizon_ms = (n * quarter).next_multiple_of(STEP_MS)
+            })
+        })
 }
 
 /// Fewer operations, split among a few clients or as many as now; fewest operations first.
@@ -78,21 +88,44 @@ fn fewer_operations(s: &Scenario) -> impl Iterator<Item = Scenario> {
 fn draw(shape: &Scenario, seed: u64) -> Scenario {
     with(shape, |s| {
         s.seed = seed;
-        let keep_times = seed.trailing_zeros() >= KEEP_TIMES_BITS;
-        if !keep_times {
-            let horizon_us = u64::from(s.horizon_ms) * 1_000;
-            for (i, fault) in (0..).zip(&mut s.faults) {
-                move_somewhere(fault, horizon_us, hash(seed, i));
-            }
-            s.faults.sort_by_key(|f| f.at_us);
+        let mut dice = (0..).map(|i| hash(seed, i));
+        let mut roll = || dice.next().expect("endless");
+        // The slower the network and the disks, the wider the window in which a fault does
+        // damage. Earlier passes may have narrowed it to suit the previous seed.
+        if roll() % 2 == 0 {
+            set_latency(s, pick(&LATENCIES, roll()));
+            set_fsync(s, pick(&FSYNCS, roll()));
         }
+        let horizon_us = u64::from(s.horizon_ms) * 1_000;
+        match roll() % 4 {
+            // The times may be what matters, so try them with other seeds,
+            0 => {}
+            // or everything may have to stay in place for one fault to become superfluous,
+            // except another that takes over its part.
+            1 if !s.faults.is_empty() => {
+                s.seed = shape.seed;
+                let which = (roll() % s.faults.len() as u64) as usize;
+                move_somewhere(&mut s.faults[which], horizon_us, roll());
+            }
+            _ => {
+                for fault in &mut s.faults {
+                    move_somewhere(fault, horizon_us, roll());
+                }
+            }
+        }
+        s.faults.sort_by_key(|f| f.at_us);
     })
 }
 
 fn move_somewhere(fault: &mut Fault, horizon_us: u64, dice: u64) {
     let slots = (horizon_us / GRID_US).max(1);
     fault.at_us = (dice >> 32) % slots * GRID_US;
-    fault.dur_us = DURATIONS_US[dice as usize % DURATIONS_US.len()].min(horizon_us - fault.at_us);
+    fault.dur_us = pick(&DURATIONS_US, dice & 0xffff_ffff).min(horizon_us - fault.at_us);
+}
+
+/// Reduces before narrowing: `dice as usize` would differ between 32 and 64-bit targets.
+fn pick<T: Copy>(items: &[T], dice: u64) -> T {
+    items[(dice % items.len() as u64) as usize]
 }
 
 /// Splitmix64 finalizer over both inputs.

@@ -108,7 +108,7 @@ fn ascending(limit: u16) -> impl Iterator<Item = u16> {
 
 const MS: u32 = 1_000;
 /// Fixed latency beats a range, but reordering needs one.
-const LATENCIES: [(u32, u32); 7] = [
+pub(super) const LATENCIES: [(u32, u32); 7] = [
     (MS, MS),
     (5 * MS, 5 * MS),
     (10 * MS, 10 * MS),
@@ -117,7 +117,19 @@ const LATENCIES: [(u32, u32); 7] = [
     (MS, 10 * MS),
     (MS, 20 * MS),
 ];
-const FSYNCS: [u32; 4] = [100, MS, 5 * MS, 10 * MS];
+pub(super) const FSYNCS: [u32; 4] = [100, MS, 5 * MS, 10 * MS];
+
+pub(super) fn set_latency(s: &mut Scenario, (min_us, max_us): (u32, u32)) {
+    s.net.min_us = min_us;
+    s.net.max_us = max_us;
+}
+
+pub(super) fn set_fsync(s: &mut Scenario, us: u32) {
+    s.disk = DiskCfg {
+        min_us: us,
+        max_us: us,
+    };
+}
 
 /// Switches off what makes the environment noisy, at once if possible.
 pub(super) fn fewer_features(s: &Scenario) -> Candidates {
@@ -129,22 +141,12 @@ pub(super) fn fewer_features(s: &Scenario) -> Candidates {
         s.snapshot_every = 0;
         s.max_batch = DEFAULT_MAX_BATCH;
     };
-    let latency = |s: &mut Scenario, (min_us, max_us)| {
-        s.net.min_us = min_us;
-        s.net.max_us = max_us;
-    };
-    let fsync = |s: &mut Scenario, us| {
-        s.disk = DiskCfg {
-            min_us: us,
-            max_us: us,
-        };
-    };
     let mut all = vec![
         with(s, |s| {
             quiet(s);
             plain(s);
-            latency(s, LATENCIES[0]);
-            fsync(s, FSYNCS[0]);
+            set_latency(s, LATENCIES[0]);
+            set_fsync(s, FSYNCS[0]);
         }),
         with(s, |s| {
             quiet(s);
@@ -155,8 +157,8 @@ pub(super) fn fewer_features(s: &Scenario) -> Candidates {
         with(s, |s| s.snapshot_every = 0),
         with(s, |s| s.max_batch = DEFAULT_MAX_BATCH),
     ];
-    all.extend(LATENCIES.map(|range| with(s, |s| latency(s, range))));
-    all.extend(FSYNCS.map(|us| with(s, |s| fsync(s, us))));
+    all.extend(LATENCIES.map(|range| with(s, |s| set_latency(s, range))));
+    all.extend(FSYNCS.map(|us| with(s, |s| set_fsync(s, us))));
     Box::new(all.into_iter())
 }
 
