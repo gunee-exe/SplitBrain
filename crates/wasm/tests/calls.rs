@@ -1,5 +1,5 @@
 //! The JSON shapes web/src/types.ts relies on.
-use sb_wasm::calls::{bugs, generate, hunt, run, shrink_start, shrink_step};
+use sb_wasm::calls::{account, bugs, generate, hunt, run, shrink_start, shrink_step};
 use serde_json::{json, Value};
 
 fn ask(call: fn(&str) -> Result<String, String>, input: &Value) -> Value {
@@ -74,4 +74,27 @@ fn lists_every_bug() {
     let all: Value = serde_json::from_str(&bugs("").unwrap()).unwrap();
     assert_eq!(all.as_array().unwrap().len(), 14);
     assert!(all[0]["name"].is_string() && all[0]["describe"].is_string());
+}
+
+#[test]
+fn an_account_tells_the_run_line_by_line() {
+    let bugs = json!(["quorum-off-by-one"]);
+    let found = &ask(hunt, &json!({"bugs": bugs, "from": "0", "count": 1000}))["found"];
+    let violation = &ask(run, found)["violation"];
+    let told = ask(account, found);
+    assert!(told["setting"].as_str().unwrap().contains("node"));
+    let beats = told["beats"].as_array().unwrap();
+    let last = beats.last().unwrap();
+    assert_eq!(last["t"], violation["t"]);
+    assert_eq!(last["nodes"], violation["nodes"]);
+    assert_eq!(
+        (&last["kind"], &last["weight"]),
+        (&json!("violation"), &json!("broken"))
+    );
+    assert!(beats
+        .iter()
+        .any(|b| b["kind"] == "leader" && b["weight"] == "turn"));
+    assert!(beats
+        .iter()
+        .all(|b| b["text"].is_string() && b["op"].is_null() | b["op"].is_u64()));
 }

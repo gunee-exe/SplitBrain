@@ -2,7 +2,7 @@
 mod common;
 
 use common::find;
-use sb_explore::{account, investigate, shrink, verdict};
+use sb_explore::{account, investigate, shrink, story, verdict, Kind, Weight};
 use sb_raft::{Bug, BugSet};
 use sb_sim::Scenario;
 
@@ -67,4 +67,50 @@ fn a_long_run_is_abridged_and_a_healthy_one_has_no_verdict_line() {
         .find(|story| story.contains("more events"))
         .expect("some of them are long");
     assert!(busy.lines().count() <= 50, "{busy}");
+}
+
+#[test]
+fn a_story_carries_what_a_page_needs_to_point_at_things() {
+    let (shrunk, text) = story_of(Bug::ForgetVote);
+    let report = investigate(&shrunk);
+    let violation = report.violation.as_ref().unwrap();
+    let told = story(&shrunk, &report);
+
+    let end = told.beats.last().unwrap();
+    assert_eq!((end.kind, end.weight), (Kind::Violation, Weight::Broken));
+    assert_eq!((end.t, &end.nodes), (violation.t, &violation.nodes));
+    assert!(told.beats.is_sorted_by_key(|b| b.t));
+
+    // Every fault that began, and every leader, is a turning point.
+    let turns = |kind| {
+        told.beats
+            .iter()
+            .filter(move |b| b.kind == kind && b.weight == Weight::Turn)
+    };
+    assert!(turns(Kind::Fault).count() >= 1);
+    assert!(turns(Kind::Leader).count() >= 2, "{text}");
+    for beat in turns(Kind::Leader) {
+        assert!(beat.text.starts_with(&format!("n{}", beat.nodes[0])));
+    }
+    // The command line tells the same story.
+    if told.beats.len() < 40 {
+        for beat in &told.beats {
+            assert!(
+                text.contains(&beat.text),
+                "{:?} is not in\n{text}",
+                beat.text
+            );
+        }
+    }
+}
+
+#[test]
+fn the_operations_of_a_story_can_be_looked_up() {
+    let (shrunk, _) = story_of(Bug::NoDedup);
+    let report = investigate(&shrunk);
+    let told = story(&shrunk, &report);
+    let mentioned: std::collections::BTreeSet<u64> =
+        told.beats.iter().filter_map(|b| b.op).collect();
+    let involved = report.violation.unwrap().ops.into_iter().collect();
+    assert_eq!(mentioned, involved);
 }
