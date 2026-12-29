@@ -82,17 +82,21 @@ Constructor takes `BugSet` flags as plain bools (`dedup`, `snapshot_sessions`) s
 ```rust
 pub enum Input { Tick, Peer { from: NodeId, msg: Message }, Client { req: u64, cmd: Command }, Reconfig { req: u64, voters: Membership } }
 pub enum ClientResult { Ok(Reply), NotLeader { hint: Option<NodeId> }, Busy }
-pub struct Output { pub needs_sync: bool, pub messages: Vec<(NodeId, Message)>, pub replies: Vec<(u64, ClientResult)> }
+pub struct Output { pub needs_sync: bool, pub messages: Vec<(NodeId, Message)>, pub replies: Vec<(u64, ClientResult)>,
+  pub applied: Vec<Entry>, pub log_changed_from: Option<Index> } // the last two are for observers such as the simulator's checks
 pub struct ReplicaConfig { raft: raft::Config, snapshot_every: u64 /* applied entries between snapshots, 0 = never */ }
 impl Replica<D: Disk> {
   pub fn open(cfg, disk: D) -> io::Result<Self>;
   pub fn handle(&mut self, input: Input) -> io::Result<Output>; // writes to disk (unsynced)
   pub fn synced(&mut self) -> io::Result<()>;                   // host calls after disk.sync()
-  pub fn raft(&self) -> &Raft; pub fn kv(&self) -> &KvStore; pub fn applied(&self) -> Index; pub fn disk(&self)/disk_mut/into_disk
+  pub fn raft(&self) -> &Raft; pub fn kv(&self) -> &KvStore; pub fn applied(&self) -> Index; pub fn snapshot_index(&self) -> Index;
+  pub fn is_leader(&self) -> bool; pub fn disk(&self)/disk_mut/into_disk
 }
 ```
 The host must, when `needs_sync`, call `disk.sync()` then `synced()` before releasing `messages`/`replies`.
 Gets use ReadIndex; writes go through the log. A reply for a request whose entry was overwritten is never `Ok`.
+After an `Err` from any call the replica must be dropped and reopened: its memory and its disk may disagree.
+`synced()` may only be called after a sync that really happened. `Busy` answers a refused membership change.
 
 ### check
 ```rust
@@ -106,7 +110,8 @@ pub fn check_kv(history: &[Operation<Op, Reply>], budget: u64) -> Verdict; // Wi
 A **Scenario** is plain data and fully determines a run.
 ```rust
 pub struct Scenario { pub seed: u64, pub nodes: u8 /*1..=7*/, pub clients: u8, pub ops_per_client: u16, pub keys: u8,
-  pub horizon_ms: u32, pub net: Net, pub disk: DiskCfg, pub snapshot_every: u64, pub bugs: Vec<String>, pub faults: Vec<Fault> }
+  pub horizon_ms: u32, pub net: Net, pub disk: DiskCfg, pub snapshot_every: u64,
+  pub max_batch: u16 /*entries per message; left out of the JSON when 64*/, pub bugs: Vec<String>, pub faults: Vec<Fault> }
 pub struct Net { pub min_us: u32, pub max_us: u32, pub drop_ppm: u32, pub dup_ppm: u32 }
 pub struct DiskCfg { pub min_us: u32, pub max_us: u32 }           // fsync latency
 pub struct Fault { pub at_us: u64, pub dur_us: u64, pub kind: FaultKind }  // self-healing interval
@@ -115,31 +120,56 @@ pub enum FaultKind { Crash{node}, Partition{group: Vec<u8>} /*group vs rest*/, C
 ```
 serde JSON; `#[serde(tag = "kind", rename_all = "kebab-case")]` flattened into `Fault`:
 `{"at_us":120000,"dur_us":300000,"kind":"crash","node":2}`. Node ids are 1-based. `Scenario::generate(seed, profile/bugs)` makes a random one (swarm-style:
-each seed randomly enables a subset of fault kinds and tunes their rates).
+each seed randomly enables a subset of fault kinds and tunes their rates). A single bug that random faults rarely reach has a
+profile of its own (`Profile::for_bugs`): cluster size, speed and fault rates, never a scripted sequence or a chosen victim.
+A whole-cluster power cut is several `crash` faults; a burst of very late messages is a short `slow` with a large `extra_us`.
 
 - **Stable randomness.** Every random decision is a hash of `(seed, purpose, stable identity)`, e.g. a message's
   fate hashes `(from, to, n-th message on that link)`, never a draw from one shared stream. So removing one
   fault does not reshuffle the rest of the run; shrinking depends on this.
 - Virtual time in µs, one event queue ordered by `(time, insertion seq)`. Tick = 10 ms of *local* clock.
 - `SimDisk` implements `Disk`; `sync` completes after a simulated latency, during which the node processes nothing and its
-  output is withheld. A crash in that window (or with a no-fsync bug, at any time) keeps a hashed prefix of each file's unsynced bytes, optionally with
-  a corrupted last chunk (torn write).
-- Clients retry on timeout with the same `(client, seq)`, follow leader hints, and record invoke/return times. An op unanswered at the end has `done = None`.
-- After the horizon all faults heal and there is a quiet period, after which a liveness check requires a leader and converged replicas (correct mode only reports it as rule `liveness`).
-- Invariants checked on every step: `election-safety` (≤1 leader per term), `log-matching`, `leader-completeness`,
-  `state-machine-safety` (same command applied at each index everywhere, also across restarts), and at the end `linearizability`.
-  A panic/recovery error inside a node is reported as rule `node-panic` where the platform allows, never hidden.
+  output is withheld. A power loss in that window (or with a no-fsync bug, at any time) decides for every file separately: a creation, deletion
+  or truncation happened or not, a hashed prefix of the unsynced bytes stays, and its last sector may be garbled or end in zeros (torn write).
+- A quarter of the crashes kill only the process: what it wrote is all there, but still not durable. A quarter of the boots are
+  interrupted by a power loss after one to five disk operations, and start again.
+- A paused or syncing process keeps its unread messages (at most 512) and notices at most one missed tick.
+- Clients retry on timeout with the same `(client, seq)`, backing off up to fourfold, follow leader hints, and record invoke/return times.
+  An op unanswered at the end has `done = None`.
+- After the horizon all faults heal and message loss stops. In this quiet period the cluster must get a leader, identical logs with everything
+  applied on all voters, and an answer for every client. It fails when nothing was applied anywhere for 3 s, or after 30 s in any case.
+  A run whose clients and faults are done early ends as soon as it has converged.
+- Invariants are checked on every step, for every node that runs, member or not:
+  - `election-safety`: at most one leader per term; a node that led before a restart counts as another one.
+  - `log-matching`: an `(index, term)` identifies one entry and its predecessor's term, in any log at any time.
+  - `leader-completeness`: whatever was applied anywhere by term T is in the log (or snapshot) of every leader of T or later.
+  - `state-machine-safety`: the same entry at each index everywhere, also across restarts and snapshots; entries are applied in order without gaps;
+    nodes that applied equally much hold the same data and session tables.
+  - `linearizability` of the client history, at the end.
+  - `node-panic`: a node panicked, returned an error, or could not recover. Never hidden, except that wasm aborts on a panic.
+- Three things count as violations in correct mode only, because a bug would otherwise be "found" without having done harm: a node that recovers
+  less than it had let others see (term, vote, log; rule `node-panic`), a cluster that does not converge (`liveness`), and, only for
+  `snapshot-drops-sessions`, differing session tables.
+- `stats.lin_unknown = 1` means that the linearizability checker ran out of budget (2,000,000 configurations per key): not verified, and not a pass.
+
+**Is it harsh enough?** `cargo run --release -p sb-sim --example coverage` prints how often random scenarios get into the situations that
+matter (`tests/coverage.rs` insists on each), `SB_ZOO_HITS=200 cargo test --release -p sb-sim --test bugs -- --ignored --nocapture` reruns every find without its
+bug, and `scripts/mutants.py` measures how many seeds it takes to notice mistakes that are not in the zoo.
+
+**Not simulated:** I/O errors and full disks, decay of synced data, clients that crash or lie, Byzantine nodes, links between clients and nodes
+being cut, and slowness short of standing still (a cluster that is needlessly slow passes).
 
 ```rust
 pub fn run(s: &Scenario, opts: &RunOpts{ trace: bool, stop_on_violation: bool }) -> Report;
-pub struct Report { pub violation: Option<Violation>, pub hash: u64 /*of the full event stream*/, pub stats: Stats, pub history: Vec<HistoryOp>, pub trace: Vec<TraceEvent> }
+pub struct Report { pub violation: Option<Violation> /*the first*/, pub hash: u64 /*of the full event stream*/, pub stats: Stats, pub history: Vec<HistoryOp>,
+  pub trace: Vec<TraceEvent>, pub probes: Probes /*for examples/coverage.rs; not in the JSON*/ }
 ```
 
 #### Report JSON (contract between sim, wasm and web)
 ```jsonc
 { "scenario": {…}, "hash": "16 hex digits",
   "violation": null | {"rule":"linearizability","t":812345,"detail":"human sentence","nodes":[1,3],"ops":[17,21]},
-  "stats": {"events":0,"messages":0,"dropped":0,"elections":0,"crashes":0,"fsyncs":0,"ops_ok":0,"ops_total":0,"end_us":0},
+  "stats": {"events":0,"messages":0,"dropped":0,"elections":0,"crashes":0,"fsyncs":0,"ops_ok":0,"ops_total":0,"end_us":0,"lin_unknown":0},
   "history": [{"id":1,"client":1,"op":"append","key":"k0","arg":"c1.3;","expect":null,"call":1200,"done":5400|null,"ret":"done"|{"value":"…"|null}|{"swapped":true}|null}],
   "trace": [ // ordered by t (µs)
     {"t":0,"k":"node","n":1,"up":true,"role":"follower|pre-candidate|candidate|leader","term":0,"vote":null,"commit":0,"applied":0,"snap":0,"voters":[1,2,3],
