@@ -81,6 +81,25 @@ fn creates_missing_directories() {
     assert_eq!(fs::read(dir.join("a")).unwrap(), b"1");
 }
 
+/// Three servers started by one shell loop all find that `--data /tmp/sb/N` has no parent yet.
+#[test]
+fn servers_starting_together_may_share_a_missing_parent() {
+    let scratch = Scratch::new();
+    for round in 0..200 {
+        let parent = scratch.path().join(round.to_string());
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for id in 1..=3 {
+                let (parent, start) = (&parent, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    FileDisk::open(&parent.join(id.to_string())).unwrap();
+                });
+            }
+        });
+    }
+}
+
 #[test]
 fn a_directory_has_one_owner_at_a_time() {
     let scratch = Scratch::new();
