@@ -69,13 +69,14 @@ for (const [i, variant] of variants.entries()) {
 }
 console.log(`${runs} reports identical (${(bytes / 1e6).toFixed(1)} MB); rules broken:`, broken);
 
-// The hashes the simulator's own tests pin.
+// The hashes the simulator's own tests pin. Only those of runs without a bug: the module stops
+// at the first violation, whereas the pinned runs carry on.
 const pinned = readFileSync(`${root}/crates/sim/tests/golden.rs`, 'utf8')
-  .matchAll(/^ +\((\d+), "([a-z-]*)", 0x([0-9a-f]{16}), \d+\),$/gm);
+  .matchAll(/^ +\((\d+), "", 0x([0-9a-f]{16}), \d+\),$/gm);
 let golden = 0;
-for (const [, seed, bug, hash] of pinned) {
-  const report = wasm('sb_run', wasm('sb_generate', { seed, bugs: bug ? [bug] : [] }));
-  same(`golden hash of seed ${seed} with [${bug}]`, hash, JSON.parse(report).hash);
+for (const [, seed, hash] of pinned) {
+  const report = wasm('sb_run', wasm('sb_generate', { seed, bugs: [] }));
+  same(`golden hash of seed ${seed}`, hash, JSON.parse(report).hash);
   golden++;
 }
 if (!golden) throw new Error('found no golden hashes');
