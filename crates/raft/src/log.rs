@@ -59,12 +59,12 @@ impl Log {
             return Some(self.snapshot.meta.last_term);
         }
         let position = index.checked_sub(self.base() + 1)?;
-        self.entries.get(position as usize).map(|e| e.term)
+        self.entries.get(offset(position)).map(|e| e.term)
     }
 
     /// The entries from `index` on, or as many of those as are not compacted.
     pub fn from(&self, index: Index) -> &[Entry] {
-        let skip = index.saturating_sub(self.base() + 1) as usize;
+        let skip = offset(index.saturating_sub(self.base() + 1));
         self.entries.get(skip..).unwrap_or(&[])
     }
 
@@ -72,7 +72,7 @@ impl Log {
     pub fn between(&self, after: Index, up_to: Index) -> &[Entry] {
         let after = after.max(self.base());
         let entries = self.from(after + 1);
-        &entries[..entries.len().min(up_to.saturating_sub(after) as usize)]
+        &entries[..entries.len().min(offset(up_to.saturating_sub(after)))]
     }
 
     pub fn append(&mut self, entry: Entry) {
@@ -86,7 +86,7 @@ impl Log {
     /// Drops everything after `index`, including configurations that never got committed.
     pub fn truncate_after(&mut self, index: Index) {
         self.entries
-            .truncate(index.saturating_sub(self.base()) as usize);
+            .truncate(offset(index.saturating_sub(self.base())));
         self.persisted = self.persisted.min(index);
         self.configs.retain(|(at, _)| *at <= index);
     }
@@ -96,7 +96,7 @@ impl Log {
         let index = snapshot.meta.last_index;
         // Our own history is authoritative; the snapshot was built from it.
         let membership = self.membership_at(index);
-        self.entries.drain(..(index - self.base()) as usize);
+        self.entries.drain(..offset(index - self.base()));
         self.configs.retain(|(at, _)| *at > index);
         self.configs.insert(0, (index, membership));
         self.snapshot = snapshot;
@@ -173,4 +173,10 @@ impl Log {
             .count();
         index - run as Index
     }
+}
+
+/// A distance between indexes as a position in memory. Where that has 32 bits, as in the
+/// browser, a plain cast would make a nonsensical index from a corrupted disk look valid.
+fn offset(distance: u64) -> usize {
+    usize::try_from(distance).unwrap_or(usize::MAX)
 }
