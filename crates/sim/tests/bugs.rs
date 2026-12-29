@@ -6,14 +6,34 @@ mod common;
 
 use common::*;
 use sb_raft::{Bug, BugSet};
+use sb_sim::{run, Scenario};
 use std::collections::BTreeMap;
+
+/// Far above what it takes (see the measurement below), far below what a user would give up at.
+const PATIENCE: u64 = 2_000;
+
+#[test]
+fn every_bug_is_found_and_is_to_blame() {
+    for &bug in Bug::ALL {
+        let bugs = BugSet::NONE.with(bug);
+        let buggy = (0..PATIENCE)
+            .map(|seed| Scenario::generate(seed, bugs))
+            .find(|s| run(s, &HUNT).violation.is_some())
+            .unwrap_or_else(|| panic!("{} not found in {PATIENCE} seeds", bug.name()));
+        let fixed = Scenario {
+            bugs: Vec::new(),
+            ..buggy
+        };
+        assert_eq!(run(&fixed, &HUNT).violation, None, "{}", bug.name());
+    }
+}
 
 /// Measures the seeds between consecutive finds.
 #[test]
 #[ignore = "a measurement, not a test"]
 fn how_many_seeds_each_bug_takes() {
     let hits = env_u64("SB_ZOO_HITS", 25) as usize;
-    let max_seeds = env_u64("SB_ZOO_SEEDS", 100_000);
+    let max_seeds = env_u64("SB_ZOO_SEEDS", 200_000);
     let only = std::env::var("SB_ZOO_BUG").ok();
     println!("| bug | found/seeds | first | median gap | rules |\n|---|---|---|---|---|");
     for &bug in Bug::ALL {
@@ -26,7 +46,8 @@ fn how_many_seeds_each_bug_takes() {
         while tried < max_seeds && found.len() < hits {
             let batch = tried..(tried + 500).min(max_seeds);
             tried = batch.end;
-            sweep(batch, BugSet::NONE.with(bug), |scenario, report| {
+            let generate = |seed| Scenario::generate(seed, BugSet::NONE.with(bug));
+            sweep(batch, generate, |scenario, report| {
                 if let Some(v) = &report.violation {
                     found.push(scenario.seed);
                     *rules.entry(v.rule.name()).or_default() += 1;

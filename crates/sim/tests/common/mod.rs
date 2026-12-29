@@ -1,5 +1,4 @@
 #![allow(dead_code)] // each test binary uses a part of this
-use sb_raft::BugSet;
 use sb_sim::{run, Report, RunOpts, Scenario};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -23,10 +22,11 @@ pub fn env_u64(name: &str, default: u64) -> u64 {
     })
 }
 
-/// Runs the scenarios of `seeds` on `SB_THREADS` threads and hands each report to `visit`.
+/// Runs `generate(seed)` for all `seeds` on `SB_THREADS` threads and hands each report to
+/// `visit`, in no particular order.
 pub fn sweep(
     seeds: std::ops::Range<u64>,
-    bugs: BugSet,
+    generate: impl Fn(u64) -> Scenario + Sync,
     mut visit: impl FnMut(&Scenario, &Report) + Send,
 ) {
     let next = AtomicU64::new(seeds.start);
@@ -38,7 +38,7 @@ pub fn sweep(
                 if seed >= seeds.end {
                     return;
                 }
-                let scenario = Scenario::generate(seed, bugs);
+                let scenario = generate(seed);
                 let report = run(&scenario, &HUNT);
                 visit.lock().unwrap()(&scenario, &report);
             });

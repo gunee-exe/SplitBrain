@@ -4,8 +4,20 @@
 mod common;
 
 use common::*;
-use sb_raft::BugSet;
-use sb_sim::Stats;
+use sb_raft::{Bug, BugSet};
+use sb_sim::{Profile, Scenario, Stats};
+
+/// Half the seeds use the generic profile. The others go where the bugs are: the profile that
+/// provokes a bug is also the harshest test of the code that avoids it.
+fn scenario(seed: u64) -> Scenario {
+    let bug = Bug::ALL[(seed / 2) as usize % Bug::ALL.len()];
+    let provoked = BugSet::NONE.with(bug);
+    let profile = match seed % 2 {
+        0 => Profile::GENERIC,
+        _ => Profile::for_bugs(provoked),
+    };
+    Scenario::generate_from(seed, BugSet::NONE, &profile)
+}
 
 #[test]
 fn correct_mode_survives() {
@@ -14,7 +26,7 @@ fn correct_mode_survives() {
     let mut total = Stats::default();
     let mut failures = Vec::new();
     let started = std::time::Instant::now();
-    sweep(first..first + seeds, BugSet::NONE, |scenario, report| {
+    sweep(first..first + seeds, scenario, |scenario, report| {
         let s = &report.stats;
         total.events += s.events;
         total.messages += s.messages;
