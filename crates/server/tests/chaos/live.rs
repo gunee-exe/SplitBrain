@@ -7,7 +7,7 @@ use sb_server::client::{Client, Error, Timeouts};
 use sb_server::protocol::{receive, send, Call, Greeting, Hello, Request, Response};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -186,6 +186,74 @@ fn a_client_that_never_listens_is_dropped() {
         received += 1;
     }
     assert!(received < 3000, "all answers were kept for it");
+}
+
+/// Connects as a client. `None` if we are not welcome.
+fn connect(address: SocketAddr) -> Option<TcpStream> {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    send(&mut stream, &Hello::Client, 100).unwrap();
+    let greeting = receive(&mut stream, 1000).ok().flatten();
+    matches!(greeting, Some(Greeting::Welcome { .. })).then_some(stream)
+}
+
+/// A leader without followers keeps the requests it cannot answer for as long as that lasts. It
+/// must not keep the connections, or clients trying again would in the end use them all up.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_request_without_an_answer_does_not_hold_on_to_its_connection() {
+    let _alone = one_at_a_time();
+    let mut cluster = Cluster::start(3, None);
+    let leader = cluster.wait_for_leader().id;
+    append(&mut cluster.client(), "k", "v").unwrap();
+    let address = cluster.backend(leader);
+    let mut clients: Vec<TcpStream> = (0..20).map(|_| connect(address).unwrap()).collect();
+    for id in (1..=3).filter(|id| *id != leader) {
+        cluster.kill(id);
+    }
+    for (client, stream) in (1..).zip(&mut clients) {
+        let op = Op::Delete { key: "k".into() };
+        let request = Request {
+            req: 1,
+            call: Call::Execute(sb_kv::Command { client, seq: 1, op }),
+        };
+        send(stream, &request, 1000).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    drop(clients);
+
+    let writers = || {
+        let tasks = fs::read_dir(format!("/proc/{}/task", cluster.pid(leader))).unwrap();
+        let names =
+            tasks.filter_map(|task| fs::read_to_string(task.ok()?.path().join("comm")).ok());
+        names.filter(|name| name.trim() == "responses").count()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while writers() > 0 {
+        assert!(std::time::Instant::now() < deadline, "{} left", writers());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Without a file to start the next log segment in, a server cannot go on. 1024 is what most
+/// systems allow a process to have open; this one gets less, so that the test stays within that.
+#[test]
+fn a_crowd_of_clients_leaves_enough_files_for_the_log() {
+    let _alone = one_at_a_time();
+    let cluster = Cluster::start_limited(1, None, "ulimit -n 600");
+    let mut client = cluster.client();
+    append(&mut client, "k", "v").unwrap();
+    let address = cluster.backend(1);
+    let crowd: Vec<TcpStream> = (0..650).map_while(|_| connect(address)).collect();
+    assert!(crowd.len() < 650, "no limit was reached");
+    // More than one segment's worth.
+    for _ in 0..400 {
+        append(&mut client, "k", "v").unwrap();
+    }
+    drop(crowd);
+    assert!(cluster.wait_for_leader().snapshot >= 300);
 }
 
 #[test]

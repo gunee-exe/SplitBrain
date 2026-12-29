@@ -20,8 +20,12 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub struct Cluster {
     dir: PathBuf,
     bug: Option<&'static str>,
+    /// Shell command that sets the limits the servers run under.
+    limits: &'static str,
     founders: BTreeSet<NodeId>,
     running: BTreeMap<NodeId, Child>,
+    /// Where they really listen. Changes with every start.
+    backends: BTreeMap<NodeId, SocketAddr>,
     /// What a client connects to. Servers that join also advertise it to the others.
     fronts: BTreeMap<NodeId, Proxy>,
     /// `(from, to)` for connections between founders. As servers talk over the connection they
@@ -32,6 +36,10 @@ pub struct Cluster {
 impl Cluster {
     /// Starts servers `1..=size`.
     pub fn start(size: u64, bug: Option<&'static str>) -> Cluster {
+        Cluster::start_limited(size, bug, "")
+    }
+
+    pub fn start_limited(size: u64, bug: Option<&'static str>, limits: &'static str) -> Cluster {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("cluster-{}-{n}", std::process::id());
@@ -46,9 +54,11 @@ impl Cluster {
         let mut cluster = Cluster {
             dir,
             bug,
+            limits,
             links: pairs.map(|pair| (pair, Proxy::new())).collect(),
             founders,
             running: BTreeMap::new(),
+            backends: BTreeMap::new(),
             fronts: BTreeMap::new(),
         };
         for id in cluster.founders.clone() {
@@ -71,8 +81,11 @@ impl Cluster {
             })
             .collect();
 
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sb-server"));
+        // `exec` makes the server take the place of the shell, process id and all.
+        let mut command = Command::new("sh");
         command
+            .args(["-c", &format!("{}\nexec \"$0\" \"$@\"", self.limits)])
+            .arg(env!("CARGO_BIN_EXE_sb-server"))
             .args(["--id", &id.to_string()])
             .args(["--listen", "127.0.0.1:0"])
             .args(["--advertise", &front.to_string()])
@@ -109,6 +122,7 @@ impl Cluster {
             .unwrap_or_else(|| panic!("server {id} did not start, see {:?}", self.log_file(id)))
             .parse()
             .unwrap();
+        self.backends.insert(id, address);
         for proxy in self.proxies_to(id) {
             proxy.set_backend(Some(address));
         }
@@ -132,6 +146,15 @@ impl Cluster {
 
     pub fn running(&self) -> Vec<NodeId> {
         self.running.keys().copied().collect()
+    }
+
+    /// Straight to the server, without a proxy in between.
+    pub fn backend(&self, id: NodeId) -> SocketAddr {
+        self.backends[&id]
+    }
+
+    pub fn pid(&self, id: NodeId) -> u32 {
+        self.running[&id].id()
     }
 
     pub fn data_dir(&self, id: NodeId) -> PathBuf {

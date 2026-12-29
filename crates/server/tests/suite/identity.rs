@@ -51,6 +51,25 @@ fn a_log_without_an_owner_is_refused() {
     identity(1, &[1]).claim(&disk).unwrap_err();
 }
 
+/// Whoever deletes a log that fails to open also deletes the votes in it. An empty log is only
+/// right for a server that has never had one.
+#[test]
+fn a_log_that_has_vanished_is_not_replaced_by_an_empty_one() {
+    let scratch = Scratch::new();
+    let mut disk = FileDisk::open(scratch.path()).unwrap();
+    let us = identity(1, &[1, 2, 3]);
+    us.clone().claim(&disk).unwrap();
+    // Killed before there was a log.
+    us.clone().claim(&disk).unwrap();
+
+    disk.append("wal-0000000000000001", b"").unwrap();
+    us.log_exists(&disk).unwrap();
+    assert_eq!(us.clone().claim(&disk).unwrap(), us);
+    disk.delete("wal-0000000000000001").unwrap();
+    let error = us.claim(&disk).unwrap_err();
+    assert!(error.to_string().contains("new number"), "{error}");
+}
+
 #[test]
 fn a_damaged_file_is_refused() {
     for text in [
