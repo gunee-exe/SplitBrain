@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 
 /// After this many configurations, look for a single impossible reply before searching on: that is
 /// cheap, and finds most contradictions however tangled the rest of the history is. In
-/// `examples/throughput.rs`, 99% of the keys are decided in fewer than half as many.
+/// `examples/throughput.rs`, 99% of the keys are decided in fewer than half as many. It takes at
+/// least one per operation, though, so long histories get [`SUSPICIOUS_PER_OPERATION`].
 const SUSPICIOUS: u64 = 2_000;
+const SUSPICIOUS_PER_OPERATION: u64 = 4;
 
 /// Checks a history of the key-value store, which starts out empty.
 ///
@@ -30,12 +32,13 @@ pub fn check_kv(history: &[Operation<Op, Reply>], budget: u64) -> Verdict {
     let mut gave_up = false;
     for operations in by_key.values() {
         let (model, compiled) = Compact::compile(operations);
-        let mut search = check(&model, &compiled, budget.min(SUSPICIOUS));
+        let suspicious = SUSPICIOUS.max(SUSPICIOUS_PER_OPERATION * operations.len() as u64);
+        let mut search = check(&model, &compiled, budget.min(suspicious));
         if search.outcome == Outcome::OutOfBudget {
-            if let Some(witness) = witness::around_one_reply(operations, budget.min(SUSPICIOUS)) {
+            if let Some(witness) = witness::around_one_reply(operations, budget.min(suspicious)) {
                 return violation(&witness, budget);
             }
-            if budget > SUSPICIOUS {
+            if budget > suspicious {
                 search = check(&model, &compiled, budget);
             }
         }

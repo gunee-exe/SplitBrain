@@ -34,6 +34,8 @@
 use crate::compact::Compact;
 use crate::{check, Operation, Outcome};
 use sb_kv::{Op, Reply};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 
 type KvOperation = Operation<Op, Reply>;
 
@@ -71,67 +73,135 @@ fn is_pure(o: &KvOperation) -> bool {
 /// Whether removing `history[index]` is certain not to create a contradiction, and does not take
 /// away the source of an observed value. All operations must be on the same key.
 pub fn can_drop(history: &[&KvOperation], index: usize) -> bool {
-    let w = history[index];
-    let others = || {
-        history
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .map(|(_, o)| *o)
-    };
-
-    let before = |a: &KvOperation, b: &KvOperation| a.done.is_some_and(|done| done < b.call);
-    let apart = |r: &KvOperation| {
-        before(r, w)
-            || others().any(|u| {
-                matches!(u.op, Op::Put { .. } | Op::Delete { .. }) && before(w, u) && before(u, r)
-            })
-    };
-
-    is_pure(w)
-        || others().all(|r| match (observation(r), &w.op) {
-            (Observation::Nothing, _) => true,
-            (Observation::Other, _) => apart(r),
-            (Observation::Value(Some(seen)), Op::Put { value, .. } | Op::Cas { value, .. }) => {
-                !seen.starts_with(value.as_str())
-            }
-            (Observation::Value(Some(seen)), Op::Append { value, .. }) => {
-                !seen.contains(value.as_str())
-            }
-            (Observation::Value(None), Op::Delete { .. }) => apart(r),
-            (Observation::Value(Some(seen)), Op::Delete { .. }) => {
-                let rebuilt = others().any(
-                |o| matches!(&o.op, Op::Append { value, .. } if seen.starts_with(value.as_str())),
-            );
-                !rebuilt || apart(r)
-            }
-            (Observation::Value(None), _) => true,
-            (Observation::Value(_), Op::Get { .. }) => unreachable!("gets are pure"),
-        })
+    Influence::of(history).permits_dropping(history[index])
 }
 
-/// Removes every operation that `expendable` selects and [`can_drop`] permits.
-fn drop_all<'a>(
-    history: &[&'a KvOperation],
-    expendable: impl Fn(&KvOperation) -> bool,
-) -> Vec<&'a KvOperation> {
-    let mut kept = history.to_vec();
-    // Observers first, as they are what holds the writes in place.
-    kept.retain(|o| !(is_pure(o) && expendable(o)));
-    for i in (0..kept.len()).rev() {
-        if expendable(kept[i]) && can_drop(&kept, i) {
-            kept.remove(i);
+/// The operations that matter when another is to be dropped. In a long history they are few, once
+/// the gets are gone.
+struct Influence<'a> {
+    /// Whatever observes something.
+    observers: ById<'a>,
+    /// Puts and deletes.
+    overwriters: ById<'a>,
+    appends: ById<'a>,
+    /// How many pairs of operations have been compared, roughly.
+    comparisons: Cell<u64>,
+}
+
+type ById<'a> = BTreeMap<u64, &'a KvOperation>;
+
+impl<'a> Influence<'a> {
+    fn of(history: &[&'a KvOperation]) -> Self {
+        let select = |wanted: fn(&KvOperation) -> bool| {
+            let wanted = history.iter().filter(|o| wanted(o));
+            wanted.map(|o| (o.id, *o)).collect()
+        };
+        Influence {
+            observers: select(|o| observation(o) != Observation::Nothing),
+            overwriters: select(|o| matches!(o.op, Op::Put { .. } | Op::Delete { .. })),
+            appends: select(|o| matches!(o.op, Op::Append { .. })),
+            comparisons: Cell::new(0),
         }
     }
-    kept
+
+    fn remove(&mut self, dropped: &KvOperation) {
+        self.observers.remove(&dropped.id);
+        self.overwriters.remove(&dropped.id);
+        self.appends.remove(&dropped.id);
+    }
+
+    /// Notes that something is about to be compared with all of `others`.
+    fn count(&self, others: &ById) {
+        let total = self.comparisons.get() + others.len() as u64;
+        self.comparisons.set(total);
+    }
+
+    fn permits_dropping(&self, w: &KvOperation) -> bool {
+        let before = |a: &KvOperation, b: &KvOperation| a.done.is_some_and(|done| done < b.call);
+        let apart = |r: &KvOperation| {
+            self.count(&self.overwriters);
+            let mut overwriters = self.overwriters.values();
+            before(r, w) || overwriters.any(|u| before(w, u) && before(u, r))
+        };
+
+        self.count(&self.observers);
+        is_pure(w)
+            || self.observers.values().filter(|r| r.id != w.id).all(|r| {
+                match (observation(r), &w.op) {
+                    (Observation::Nothing, _) => true,
+                    (Observation::Other, _) => apart(r),
+                    (
+                        Observation::Value(Some(seen)),
+                        Op::Put { value, .. } | Op::Cas { value, .. },
+                    ) => !seen.starts_with(value.as_str()),
+                    (Observation::Value(Some(seen)), Op::Append { value, .. }) => {
+                        !seen.contains(value.as_str())
+                    }
+                    (Observation::Value(None), Op::Delete { .. }) => apart(r),
+                    (Observation::Value(Some(seen)), Op::Delete { .. }) => {
+                        self.count(&self.appends);
+                        let rebuilt = self.appends.values().any(|o| {
+                            matches!(&o.op, Op::Append { value, .. } if seen.starts_with(value.as_str()))
+                        });
+                        !rebuilt || apart(r)
+                    }
+                    (Observation::Value(None), _) => true,
+                    (Observation::Value(_), Op::Get { .. }) => unreachable!("gets are pure"),
+                }
+            })
+    }
 }
 
-/// Whether `history` was proven non-linearizable within the `left` over budget, which is reduced.
-fn is_contradictory(history: &[&KvOperation], left: &mut u64) -> bool {
-    let (model, compiled) = Compact::compile(history);
-    let result = check(&model, &compiled, *left);
-    *left -= result.explored;
-    result.outcome == Outcome::NotLinearizable
+/// What finding a witness may still cost.
+struct Effort {
+    /// Configurations to visit.
+    configurations: u64,
+    /// Pairs of operations to compare. Without this limit, histories of many thousand operations
+    /// would take minutes. Those of a few hundred never get near it.
+    comparisons: u64,
+}
+
+impl Effort {
+    fn new(configurations: u64) -> Effort {
+        Effort {
+            configurations,
+            comparisons: 100_000_000,
+        }
+    }
+
+    /// Removes every operation that `expendable` selects and [`can_drop`] permits. `None` if that
+    /// takes too long.
+    fn drop_all<'a>(
+        &mut self,
+        history: &[&'a KvOperation],
+        expendable: impl Fn(&KvOperation) -> bool,
+    ) -> Option<Vec<&'a KvOperation>> {
+        let mut kept = history.to_vec();
+        // Observers first, as they are what holds the writes in place.
+        kept.retain(|o| !(is_pure(o) && expendable(o)));
+        let mut influence = Influence::of(&kept);
+        let mut dropped = BTreeSet::new();
+        for o in kept.iter().rev().filter(|o| expendable(o)) {
+            if influence.comparisons.get() > self.comparisons {
+                return None;
+            }
+            if influence.permits_dropping(o) {
+                influence.remove(o);
+                dropped.insert(o.id);
+            }
+        }
+        self.comparisons = self.comparisons.saturating_sub(influence.comparisons.get());
+        kept.retain(|o| !dropped.contains(&o.id));
+        Some(kept)
+    }
+
+    /// Whether `history` was proven non-linearizable with the configurations left over.
+    fn is_contradictory(&mut self, history: &[&KvOperation]) -> bool {
+        let (model, compiled) = Compact::compile(history);
+        let result = check(&model, &compiled, self.configurations);
+        self.configurations -= result.explored;
+        result.outcome == Outcome::NotLinearizable
+    }
 }
 
 /// Looks for a reply that is impossible given little more than the writes it depends on. Most
@@ -140,12 +210,14 @@ pub(crate) fn around_one_reply<'a>(
     history: &[&'a KvOperation],
     budget: u64,
 ) -> Option<Vec<&'a KvOperation>> {
-    let mut left = budget;
-    history
-        .iter()
-        .filter(|o| o.ret.is_some())
-        .map(|reply| drop_all(history, |o| o.id != reply.id))
-        .find(|candidate| is_contradictory(candidate, &mut left))
+    let mut effort = Effort::new(budget);
+    for reply in history.iter().filter(|o| o.ret.is_some()) {
+        let candidate = effort.drop_all(history, |o| o.id != reply.id)?;
+        if effort.is_contradictory(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// Shrinks a non-linearizable history of one key until no single permitted removal keeps the
@@ -154,8 +226,8 @@ pub(crate) fn around_one_reply<'a>(
 /// Proving that a contradiction is still there takes an exhaustive search, so large steps come
 /// first: [`around_one_reply`] if that succeeds, otherwise blocks of shrinking size are removed, as in delta debugging.
 ///
-/// Either phase visits at most `budget` configurations; past that, the smallest witness
-/// so far is returned, which is still a contradiction.
+/// Either phase visits at most `budget` configurations and is limited in time; past that, the
+/// smallest witness so far is returned, which is still a contradiction.
 pub(crate) fn minimize<'a>(history: &[&'a KvOperation], budget: u64) -> Vec<&'a KvOperation> {
     let mut kept = history.to_vec();
     kept.sort_by_key(|o| (o.call, o.id));
@@ -165,15 +237,17 @@ pub(crate) fn minimize<'a>(history: &[&'a KvOperation], budget: u64) -> Vec<&'a 
         block = 1;
     }
 
-    let mut left = budget;
+    let mut effort = Effort::new(budget);
     loop {
         let size = kept.len();
         let mut end = size;
         while end > 0 {
             let start = end.saturating_sub(block);
-            let ids: Vec<u64> = kept[start..end].iter().map(|o| o.id).collect();
-            let candidate = drop_all(&kept, |o| ids.contains(&o.id));
-            if candidate.len() < kept.len() && is_contradictory(&candidate, &mut left) {
+            let ids: BTreeSet<u64> = kept[start..end].iter().map(|o| o.id).collect();
+            let Some(candidate) = effort.drop_all(&kept, |o| ids.contains(&o.id)) else {
+                return kept;
+            };
+            if candidate.len() < kept.len() && effort.is_contradictory(&candidate) {
                 kept = candidate;
             }
             end = start;

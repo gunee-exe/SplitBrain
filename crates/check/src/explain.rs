@@ -75,7 +75,12 @@ fn bad_observation(
 
     let (reads, writes): (Vec<&KvOperation>, Vec<&KvOperation>) =
         rest.iter().partition(|o| o.op.is_read());
-    if let Some(other) = reads.iter().max_by_key(|o| (o.call, o.id)) {
+    // What follows blames the writes, or one read and the writes. If a swap that wrote nothing, or
+    // may not have, belongs to the contradiction, that is not the whole story.
+    if writes.iter().any(|w| observation(w) == Observation::Other) || reads.len() > 1 {
+        return None;
+    }
+    if let Some(other) = reads.first() {
         if observation(other) == Observation::Value(seen) {
             return None;
         }
