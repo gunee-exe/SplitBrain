@@ -290,13 +290,20 @@ fn a_server_whose_log_was_deleted_does_not_start() {
             fs::remove_file(path).unwrap();
         }
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_sb-server"))
+    let mut server = Command::new(env!("CARGO_BIN_EXE_sb-server"))
         .args(["--id", "1", "--peers", "1=127.0.0.1:1"])
         .args(["--listen", "127.0.0.1:0", "--data"])
         .arg(cluster.data_dir(1))
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    // It says so before it listens. If it does listen, it would do so forever.
+    let mut stdout = server.stdout.take().unwrap();
+    let started = stdout.read(&mut [0]).unwrap() > 0;
+    let _ = server.kill();
+    let output = server.wait_with_output().unwrap();
+    assert!(!started, "it started with an empty log");
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains("new number"), "{text}");
 }
