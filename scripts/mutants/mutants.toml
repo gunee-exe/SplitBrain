@@ -2,6 +2,13 @@
 # time in a scratch copy and measures how many random scenarios it takes to notice. Nothing in
 # the simulator knows about any of them.
 #
+# Known survivors, and why:
+# - vote-in-the-past, acks-from-another-term, read-joins-old-round need one message to be later than
+#   a whole election, within a few milliseconds of something else. The raft crate's own tests cover
+#   the latter two.
+# - repair-not-synced seems harmless on the simulated disk: whatever undoes the cut also undoes
+#   everything written after it.
+#
 # `find` must occur exactly once in `file`; it is replaced by `replace`.
 
 # ---- raft: elections ----

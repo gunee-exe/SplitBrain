@@ -147,14 +147,16 @@ A whole-cluster power cut is several `crash` faults; a burst of very late messag
     nodes that applied equally much hold the same data and session tables.
   - `linearizability` of the client history, at the end.
   - `node-panic`: a node panicked, returned an error, or could not recover. Never hidden, except that wasm aborts on a panic.
-- Three things count as violations in correct mode only, because a bug would otherwise be "found" without having done harm: a node that recovers
-  less than it had let others see (term, vote, log; rule `node-panic`), a cluster that does not converge (`liveness`), and, only for
+- Four things count as violations in correct mode only, because a bug would otherwise be "found" without having done harm: a node that recovers
+  something else than it had let others see (term, vote, log; rule `node-panic`), a log that loses entries nothing contradicts (`log-matching`), a cluster that does not converge (`liveness`), and, only for
   `snapshot-drops-sessions`, differing session tables.
 - `stats.lin_unknown = 1` means that the linearizability checker ran out of budget (2,000,000 configurations per key): not verified, and not a pass.
 
 **Is it harsh enough?** `cargo run --release -p sb-sim --example coverage` prints how often random scenarios get into the situations that
 matter (`tests/coverage.rs` insists on each), `SB_ZOO_HITS=200 cargo test --release -p sb-sim --test bugs -- --ignored --nocapture` reruns every find without its
 bug, and `scripts/mutants.py` measures how many seeds it takes to notice mistakes that are not in the zoo.
+On first contact the simulator noticed 27 of its 37 mutants (within 60,000 seeds). The survivors showed what was missing; with that added it
+notices 33 (within 100,000). The first number is the fairer estimate for mistakes nobody has thought of. The other four are explained in `scripts/mutants/mutants.toml`.
 
 **Not simulated:** I/O errors and full disks, decay of synced data, clients that crash or lie, Byzantine nodes, links between clients and nodes
 being cut, and slowness short of standing still (a cluster that is needlessly slow passes).
