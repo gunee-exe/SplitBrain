@@ -3,7 +3,8 @@
 mod common;
 
 use common::Rng;
-use sb_kv::{Command, KvStore, Op, Reply};
+use sb_kv::wire::Reader;
+use sb_kv::{CodecError, Command, KvStore, Op, Reply};
 
 fn append(client: u64, seq: u64, value: &str) -> Command {
     Command {
@@ -119,6 +120,29 @@ fn dropping_sessions_from_snapshots_reopens_the_door_to_duplicates() {
     follower.apply(&append(1, 1, "x"));
     assert_eq!(leader.get("a"), Some("x"));
     assert_eq!(follower.get("a"), Some("xx"));
+}
+
+/// The bug loses all sessions, not just some: the snapshot looks as if it never had any.
+#[test]
+fn a_snapshot_without_sessions_has_nothing_but_the_data() {
+    let snapshot = |sessions, clients: std::ops::Range<u64>| {
+        let mut kv = KvStore::new(true, sessions);
+        for client in clients {
+            kv.apply(&append(client, 1, "x"));
+        }
+        kv.snapshot()
+    };
+    let (three, full) = (snapshot(false, 0..3), snapshot(true, 0..3));
+    assert!(full.starts_with(&three[..three.len() - 4]));
+    assert_eq!(three[three.len() - 4..], [0; 4]);
+}
+
+/// Callers reserve memory for that many.
+#[test]
+fn a_count_is_bounded_by_what_the_input_can_hold() {
+    let input = [2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    assert_eq!(Reader::new(&input).count(6), Ok(2));
+    assert_eq!(Reader::new(&input).count(7), Err(CodecError::UnexpectedEnd));
 }
 
 #[test]
