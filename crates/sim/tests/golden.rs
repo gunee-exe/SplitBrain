@@ -10,15 +10,15 @@ use sb_sim::{run, Rule, Scenario};
 const GOLDEN: &[(u64, &str, u64, u64)] = &[
     (0, "", 0xe67fa9594ac9f35d, 2298),
     (1, "", 0x208dba68eec90766, 1055),
-    (2, "", 0xb3a6ff99a766aacf, 1708),
-    (7, "", 0xbb3e0a38d39826b4, 732),
-    (12, "", 0x82a6c9877d61c4b1, 3218),
+    (2, "", 0x7e456bc61d7d7471, 1701),
+    (7, "", 0x3c671fc7abf63648, 799),
+    (12, "", 0x2ded98066213352b, 3228),
     (31, "commit-prior-term", 0xb2dd4f862a42e656, 3068),
-    (5, "skip-fsync", 0x953daf291f05dff6, 392),
+    (5, "skip-fsync", 0x50cfa4e2e68d5c2a, 322),
     (18, "lease-read", 0x7a75f561cef697ac, 2199),
-    (12, "accept-torn-writes", 0x31cdc83d53c074ac, 3777),
+    (12, "accept-torn-writes", 0x65a4ac59a45fc1e7, 2870),
     (291, "early-reconfig", 0xd9f4b43547db1c8d, 2154),
-    (14, "snapshot-drops-sessions", 0xe69a6f14449deb97, 1200),
+    (14, "snapshot-drops-sessions", 0x4c7be5b9927afbb1, 1141),
 ];
 
 #[test]

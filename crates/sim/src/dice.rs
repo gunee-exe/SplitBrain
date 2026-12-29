@@ -23,6 +23,8 @@ pub enum Purpose {
     Operation = 6,
     /// Offset of a node's local clock.
     ClockPhase = 7,
+    /// Whether and when the power fails again while a node recovers.
+    Recovery = 8,
 }
 
 /// The outcome of hashing an identity. Derive as many independent values as needed with

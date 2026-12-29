@@ -3,20 +3,49 @@ use super::World;
 use crate::dice::Fingerprint;
 use crate::disk::SimDisk;
 use crate::invariants::Finding;
-use crate::node::Power;
+use crate::node::{Power, Promise};
 use crate::recorder::leader_log;
 use crate::report::Rule;
 use crate::trace::{role_name, LogDelta, NodeTrace, TraceKind};
-use sb_raft::{Index, NodeId, Role};
+use sb_raft::{Bug, Index, NodeId, Role};
 use sb_replica::{Output, Replica};
 
 impl World<'_> {
     /// A node came up with whatever its disk held.
     pub(super) fn observe_boot(&mut self, id: NodeId) {
-        let first = self.node(id).replica().map(|r| r.raft().first_index());
+        self.check_recovery(id);
+        let Some(replica) = self.nodes[id as usize - 1].replica() else {
+            return;
+        };
+        let first = Some(replica.raft().first_index());
+        self.rec.invariants.on_boot(id, replica.applied());
         self.node(id).seen_snapshot = 0;
         self.observe_state(id, first);
         self.trace_node(id, first);
+    }
+
+    /// Nothing a node ever let anybody see may be missing after a restart. Losing it is a time
+    /// bomb rather than a violation, so with a bug enabled we wait for it to do harm; a correct
+    /// node must not do it.
+    fn check_recovery(&mut self, id: NodeId) {
+        let now = self.queue.now();
+        let node = &self.nodes[id as usize - 1];
+        let (Some(replica), Some(promised), true) =
+            (node.replica(), node.promised, self.bugs.is_empty())
+        else {
+            return;
+        };
+        let found = Promise::of(replica);
+        // A step cut short by the crash may or may not have made it to the disk.
+        if found == promised || (node.was_syncing && found.may_follow(promised)) {
+            return;
+        }
+        let finding = Finding {
+            rule: Rule::NodePanic,
+            detail: format!("node {id} promised {promised}, but recovered {found}"),
+            nodes: vec![id],
+        };
+        self.rec.check(now, Err(finding));
     }
 
     /// A node finished a step and its results became public.
@@ -24,6 +53,17 @@ impl World<'_> {
         self.observe_state(id, out.log_changed_from);
 
         let now = self.queue.now();
+        let Some(replica) = self.nodes[id as usize - 1].replica() else {
+            return;
+        };
+        let snapshot = replica.snapshot_index();
+        if out.applied.first().is_none_or(|e| e.index > snapshot) {
+            self.rec.invariants.on_adopt(id, snapshot);
+        }
+        if !out.applied.is_empty() {
+            let outcome = self.compare_state(id);
+            self.rec.check(now, outcome);
+        }
         for entry in &out.applied {
             let leaders = self.nodes.iter().filter_map(|n| n.settled_leader());
             let logs = leaders.map(|r| leader_log(r.raft()));
@@ -68,6 +108,7 @@ impl World<'_> {
             rec.check(now, outcome);
         }
         node.led = leads;
+        node.promised = Some(Promise::of(replica));
 
         let snapshot = replica.snapshot_index();
         if snapshot != node.seen_snapshot {
@@ -83,34 +124,29 @@ impl World<'_> {
         }
     }
 
-    /// At the end, nodes that applied equally much must hold the same data.
+    /// Nodes that applied equally much must hold the same state.
+    fn compare_state(&mut self, id: NodeId) -> Result<(), Finding> {
+        let Some(replica) = self.nodes[id as usize - 1].replica() else {
+            return Ok(());
+        };
+        let (applied, invariants) = (replica.applied(), &mut self.rec.invariants);
+        invariants.on_state(id, applied, state_fingerprint(replica, &self.keys))?;
+        // With this bug the session tables differ after every snapshot. That is a time bomb
+        // rather than a violation, and we wait for a client to be harmed.
+        if self.bugs.has(Bug::SnapshotDropsSessions) {
+            return Ok(());
+        }
+        invariants.on_sessions(id, applied, replica.kv().digest())
+    }
+
+    /// At the end every node is compared, also those that applied nothing since their boot.
     pub(super) fn compare_final_states(&mut self) {
         let now = self.queue.now();
-        let mut digests = std::collections::BTreeMap::new();
-        for node in self.nodes.iter().filter(|n| n.syncing.is_none()) {
-            let Some(replica) = node.replica() else {
-                continue;
-            };
-            let (id, applied) = (node.id, replica.applied());
-            if applied > 0 {
-                let state = state_fingerprint(replica, &self.keys);
-                let outcome = self.rec.invariants.on_state(id, applied, state);
+        for id in 1..=self.nodes.len() as NodeId {
+            let node = self.node(id);
+            if node.syncing.is_none() && node.replica().is_some_and(|r| r.applied() > 0) {
+                let outcome = self.compare_state(id);
                 self.rec.check(now, outcome);
-            }
-            // Diverged session tables are a time bomb rather than a violation: with a bug
-            // enabled we wait for a client to be harmed, a correct cluster must not have them.
-            let digest = replica.kv().digest();
-            let first = *digests.entry(applied).or_insert((digest, id));
-            if self.bugs.is_empty() && first.0 != digest {
-                let finding = Finding {
-                    rule: Rule::StateMachineSafety,
-                    detail: format!(
-                        "nodes {} and {id} hold different session tables after applying index {applied}",
-                        first.1
-                    ),
-                    nodes: vec![first.1, id],
-                };
-                self.rec.check(now, Err(finding));
             }
         }
     }

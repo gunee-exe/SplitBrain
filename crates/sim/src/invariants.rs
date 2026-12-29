@@ -73,8 +73,12 @@ pub(crate) struct Invariants {
     /// `committed[i]` belongs to index `i + 1`. Gaps are possible: a one-node cluster may
     /// lose power after snapshotting entries whose application was never observable.
     committed: Vec<Option<Committed>>,
-    /// Fingerprint of the client-visible state at snapshot indexes, and who produced it.
+    /// Fingerprint of the client-visible state after each index, and who produced it.
     states: BTreeMap<Index, (u64, NodeId)>,
+    /// Likewise of the session tables.
+    sessions: BTreeMap<Index, (u64, NodeId)>,
+    /// Per node: the last index its state machine reached.
+    reached: BTreeMap<NodeId, Index>,
     /// Accumulates every log write and applied entry; part of the run's hash.
     digest: Fingerprint,
 }
@@ -101,7 +105,8 @@ impl Invariants {
                     me.0
                 )
             } else {
-                format!("nodes {} and {} both lead term {term}", first.0, me.0)
+                let (a, b) = (first.0.min(me.0), first.0.max(me.0));
+                format!("nodes {a} and {b} both won term {term}")
             },
             nodes: distinct(&[first.0, me.0]),
         })
@@ -124,7 +129,7 @@ impl Invariants {
         })
     }
 
-    /// Everything committed in earlier terms must be in this leader's log.
+    /// Everything committed by the time of this leader's term must be in its log.
     fn check_completeness(&self, leader: LeaderLog) -> Check {
         let from = usize::try_from(leader.first_index - 1).unwrap_or(usize::MAX);
         for (index, committed) in (leader.first_index..).zip(self.committed.iter().skip(from)) {
@@ -188,14 +193,31 @@ impl Invariants {
         self.check_plausible(Rule::StateMachineSafety, node, entry.index)?;
         let payload = payload_fingerprint(&entry.payload);
         self.digest.mix(payload ^ node);
+        let reached = self.reached.insert(node, entry.index).unwrap_or(0);
+        if entry.index != reached + 1 {
+            return Err(Finding {
+                rule: Rule::StateMachineSafety,
+                detail: format!(
+                    "node {node} applied index {} right after index {reached}",
+                    entry.index
+                ),
+                nodes: vec![node],
+            });
+        }
         let known = slot(&mut self.committed, entry.index);
         if let Some(old) = known {
             let same_payload = old.payload.is_none_or(|p| p == payload);
-            if old.term == entry.term && same_payload {
-                old.payload = Some(payload);
+            if old.term != entry.term || !same_payload {
+                return Err(diverged(node, entry.index, entry.term, *old));
+            }
+            old.payload = Some(payload);
+            if node_term >= old.commit_term {
                 return Ok(());
             }
-            return Err(diverged(node, entry.index, entry.term, *old));
+            // It was committed earlier than we thought, so more leaders must have it.
+            old.commit_term = node_term;
+            let committed = *old;
+            return check_all(leaders, entry.index, committed);
         }
         let committed = Committed {
             term: entry.term,
@@ -205,10 +227,18 @@ impl Invariants {
         };
         *known = Some(committed);
         // Leaders elected before we learned of this commit have not been checked against it.
-        for leader in leaders {
-            complete(leader, entry.index, committed)?;
-        }
-        Ok(())
+        check_all(leaders, entry.index, committed)
+    }
+
+    /// `node` booted with a state machine that reflects everything up to `index`.
+    pub fn on_boot(&mut self, node: NodeId, index: Index) {
+        self.reached.insert(node, index);
+    }
+
+    /// `node` replaced its state machine by a snapshot that covers everything up to `index`.
+    pub fn on_adopt(&mut self, node: NodeId, index: Index) {
+        let reached = self.reached.entry(node).or_default();
+        *reached = index.max(*reached);
     }
 
     /// `node` took a snapshot, received one, or booted from one: its state machine is now at
@@ -241,23 +271,50 @@ impl Invariants {
 
     /// `node` has applied exactly the entries up to `index`.
     pub fn on_state(&mut self, node: NodeId, index: Index, state: u64) -> Check {
-        let first = *self.states.entry(index).or_insert((state, node));
-        if first.0 == state {
-            return Ok(());
-        }
-        Err(Finding {
-            rule: Rule::StateMachineSafety,
-            detail: format!(
-                "nodes {} and {node} hold different data after applying index {index}",
-                first.1
-            ),
-            nodes: distinct(&[first.1, node]),
-        })
+        agree(&mut self.states, "data", node, index, state)
+    }
+
+    /// As [`Invariants::on_state`], for what the node knows about requests it has seen.
+    pub fn on_sessions(&mut self, node: NodeId, index: Index, digest: u64) -> Check {
+        agree(&mut self.sessions, "session tables", node, index, digest)
     }
 }
 
+fn agree(
+    known: &mut BTreeMap<Index, (u64, NodeId)>,
+    what: &str,
+    node: NodeId,
+    index: Index,
+    value: u64,
+) -> Check {
+    let first = *known.entry(index).or_insert((value, node));
+    if first.0 == value {
+        return Ok(());
+    }
+    Err(Finding {
+        rule: Rule::StateMachineSafety,
+        detail: format!(
+            "nodes {} and {node} hold different {what} after applying index {index}",
+            first.1
+        ),
+        nodes: distinct(&[first.1, node]),
+    })
+}
+
+fn check_all<'a>(
+    leaders: impl Iterator<Item = LeaderLog<'a>>,
+    index: Index,
+    committed: Committed,
+) -> Check {
+    leaders
+        .into_iter()
+        .try_for_each(|leader| complete(leader, index, committed))
+}
+
 fn complete(leader: LeaderLog, index: Index, committed: Committed) -> Check {
-    let must_hold = committed.commit_term < leader.term;
+    // Also the leader of that very term: whatever it has not committed itself was committed before
+    // it was elected.
+    let must_hold = committed.commit_term <= leader.term;
     if !must_hold || leader.holds(index, committed.term).unwrap_or(true) {
         return Ok(());
     }
@@ -353,11 +410,10 @@ mod tests {
         inv.on_leader(leader(2, 5, &[]), 1).unwrap();
         inv.on_leader(leader(2, 5, &[]), 1).unwrap();
         inv.on_leader(leader(1, 6, &[]), 1).unwrap();
-        assert_breaks(
-            inv.on_leader(leader(1, 5, &[]), 1),
-            Rule::ElectionSafety,
-            &[1, 2],
-        );
+        // The other one may have stepped down since.
+        let finding = inv.on_leader(leader(1, 5, &[]), 1).unwrap_err();
+        assert_eq!(finding.detail, "nodes 1 and 2 both won term 5");
+        assert_breaks(Err(finding), Rule::ElectionSafety, &[1, 2]);
         assert_breaks(
             inv.on_leader(leader(2, 5, &[]), 2),
             Rule::ElectionSafety,
@@ -438,7 +494,10 @@ mod tests {
     #[test]
     fn different_commands_applied_at_one_index() {
         let mut inv = Invariants::default();
-        let mut apply = |node, e: Entry| inv.on_apply(node, 9, &e, std::iter::empty());
+        let mut apply = |node, e: Entry| {
+            inv.on_boot(node, 0);
+            inv.on_apply(node, 9, &e, std::iter::empty())
+        };
         apply(1, entry(1, 1, "a")).unwrap();
         apply(2, entry(1, 1, "a")).unwrap();
         assert_breaks(
@@ -453,6 +512,59 @@ mod tests {
         );
         // The same node after a restart is held to what it did before.
         assert_breaks(apply(1, entry(2, 1, "a")), Rule::StateMachineSafety, &[1]);
+    }
+
+    #[test]
+    fn entries_are_applied_in_order_and_once() {
+        let none = std::iter::empty;
+        let applied = || {
+            let mut inv = Invariants::default();
+            for i in 1..=3 {
+                let e = entry(1, i, "a");
+                inv.on_apply(1, 1, &e, none()).unwrap();
+            }
+            inv
+        };
+        for next in [2, 3, 5] {
+            let outcome = applied().on_apply(1, 1, &entry(1, next, "a"), none());
+            assert_breaks(outcome, Rule::StateMachineSafety, &[1]);
+        }
+        let mut inv = applied();
+        inv.on_adopt(1, 2); // nothing new
+        inv.on_apply(1, 1, &entry(1, 4, "a"), none()).unwrap();
+        inv.on_adopt(1, 6);
+        inv.on_apply(1, 1, &entry(1, 7, "a"), none()).unwrap();
+        inv.on_boot(1, 2);
+        inv.on_apply(1, 1, &entry(1, 3, "a"), none()).unwrap();
+    }
+
+    #[test]
+    fn a_leader_lacks_what_was_committed_by_its_own_term() {
+        let mut inv = Invariants::default();
+        inv.on_leader(leader(3, 2, &[]), 1).unwrap();
+        let without = [entry(2, 1, "b")];
+        let leaders = [leader(3, 2, &without)].into_iter();
+        assert_breaks(
+            inv.on_apply(1, 2, &entry(1, 1, "a"), leaders),
+            Rule::LeaderCompleteness,
+            &[1, 3],
+        );
+    }
+
+    #[test]
+    fn learning_that_an_entry_was_committed_earlier_binds_more_leaders() {
+        let mut inv = Invariants::default();
+        let e = entry(1, 1, "a");
+        inv.on_apply(1, 5, &e, std::iter::empty()).unwrap();
+        let without = [entry(2, 1, "b")];
+        let leaders = || [leader(3, 4, &without)].into_iter();
+        inv.on_boot(1, 0);
+        inv.on_apply(1, 5, &e, leaders()).unwrap();
+        assert_breaks(
+            inv.on_apply(2, 3, &e, leaders()),
+            Rule::LeaderCompleteness,
+            &[1, 3],
+        );
     }
 
     #[test]
@@ -497,6 +609,8 @@ mod tests {
     fn a_snapshot_ahead_of_all_observations_is_learned_from() {
         let mut inv = Invariants::default();
         inv.on_snapshot(1, 1, 5, 1, Some(0)).unwrap();
+        inv.on_adopt(2, 4);
+        inv.on_adopt(3, 4);
         inv.on_apply(2, 1, &entry(1, 5, "e"), std::iter::empty())
             .unwrap();
         assert_breaks(

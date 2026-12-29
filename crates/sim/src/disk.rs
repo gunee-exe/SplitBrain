@@ -73,9 +73,14 @@ impl File {
     }
 }
 
-/// Garbles a few bytes in the last `span` bytes: the sector was only partly written.
+/// Garbles the last `span` bytes: either the sector was only partly written, or the file grew
+/// but some of its new contents did not arrive and read as zeros.
 fn tear(data: &mut [u8], span: usize, dice: Dice) {
     let start = data.len() - span;
+    if dice.sub(100).percent(30) {
+        let from = start + dice.sub(101).between(0, span as u64 - 1) as usize;
+        return data[from..].fill(0);
+    }
     for i in 0..dice.sub(0).between(1, 3) {
         let at = start + dice.sub(3 * i + 1).between(0, span as u64 - 1) as usize;
         data[at] ^= 1 << dice.sub(3 * i + 2).between(0, 7);
@@ -98,6 +103,8 @@ pub struct PowerLoss {
 #[derive(Clone, Debug, Default)]
 pub struct SimDisk {
     files: BTreeMap<String, File>,
+    /// Operations that still succeed before the power fails.
+    fuse: Option<u32>,
 }
 
 impl SimDisk {
@@ -131,6 +138,31 @@ impl SimDisk {
             })
             .collect();
         loss
+    }
+
+    /// The power will fail right after `writes` more modifications (or syncs).
+    pub(crate) fn fail_after(&mut self, writes: u32) {
+        self.fuse = Some(writes);
+    }
+
+    /// Repairs what [`SimDisk::fail_after`] did. Returns whether the power did fail.
+    pub(crate) fn restore_power(&mut self) -> bool {
+        self.fuse.take() == Some(0)
+    }
+
+    /// Counts a modification that has just been made.
+    fn use_power(&mut self) -> io::Result<()> {
+        match &mut self.fuse {
+            None => Ok(()),
+            Some(0) => Err(io::Error::other("the power is off")),
+            Some(left) => {
+                *left -= 1;
+                match left {
+                    0 => Err(io::Error::other("the power failed")),
+                    _ => Ok(()),
+                }
+            }
+        }
     }
 
     /// Current size of every file.
@@ -171,7 +203,7 @@ impl Disk for SimDisk {
         file.live
             .get_or_insert_with(Vec::new)
             .extend_from_slice(bytes);
-        Ok(())
+        self.use_power()
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
@@ -185,17 +217,19 @@ impl Disk for SimDisk {
             }
         }
         file.shared = file.shared.min(live.len());
-        Ok(())
+        self.use_power()
     }
 
     fn delete(&mut self, name: &str) -> io::Result<()> {
         let file = self.live_mut(name)?;
         file.live = None;
         file.shared = 0;
-        Ok(())
+        self.use_power()
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        // Fails before anything has become durable; how far it got is up to `crash`.
+        self.use_power()?;
         self.files.retain(|_, file| {
             file.sync();
             file.durable.is_some()
@@ -249,6 +283,30 @@ mod tests {
         }
         assert!(survivors.iter().any(|s| !clean(s)), "no torn write in 400");
         assert!(survivors.iter().all(|s| s.as_ref().unwrap().len() <= 12));
+    }
+
+    #[test]
+    fn some_torn_writes_end_in_zeros() {
+        let mut d = SimDisk::new();
+        d.append("a", b"0123456789").unwrap();
+        let ends_in_zeros = |s: &Option<Vec<u8>>| s.as_ref().is_some_and(|s| s.ends_with(&[0, 0]));
+        assert!(crashes(&d, "a").iter().any(ends_in_zeros));
+    }
+
+    #[test]
+    fn the_power_fails_after_the_given_number_of_writes() {
+        let mut d = SimDisk::new();
+        d.fail_after(2);
+        d.append("a", b"1").unwrap();
+        assert!(d.append("a", b"2").is_err());
+        assert_eq!(d.read("a").unwrap(), b"12", "written, but nobody was told");
+        assert!(d.sync().is_err());
+        assert!(d.restore_power());
+        assert!(crashes(&d, "a").iter().any(Option::is_none), "not synced");
+        d.fail_after(2);
+        d.sync().unwrap();
+        assert!(!d.restore_power());
+        d.sync().unwrap();
     }
 
     #[test]

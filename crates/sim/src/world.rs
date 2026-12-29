@@ -8,6 +8,7 @@ mod workload;
 
 use crate::client::Client;
 use crate::dice::{Dice, Purpose};
+use crate::disk::{PowerLoss, SimDisk};
 use crate::invariants::Finding;
 use crate::net::{Addr, Network};
 use crate::node::{Node, Power, Work, TICK};
@@ -20,9 +21,13 @@ use crate::RunOpts;
 use sb_kv::Command;
 use sb_raft::{BugSet, Membership, Message, NodeId};
 use sb_replica::{ClientResult, Input, Output, Replica, ReplicaConfig};
-use sb_storage::Disk;
+use sb_storage::{Disk, Wal};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Crashes that hit only the process: the page cache survives, durable or not.
+const KILL_PERCENT: u32 = 25;
+const RECOVERY_INTERRUPTED_PERCENT: u32 = 25;
 
 /// Request ids with this bit belong to operators, the rest is the fault index.
 const OPERATOR: u64 = 1 << 63;
@@ -213,7 +218,7 @@ impl<'a> World<'a> {
     /// Starts (or restarts) the process on `id` from its disk.
     fn boot(&mut self, id: NodeId) {
         let now = self.queue.now();
-        let disk = match std::mem::replace(&mut self.node(id).power, Power::Dead) {
+        let mut disk = match std::mem::replace(&mut self.node(id).power, Power::Dead) {
             Power::Off(disk) => disk,
             other => {
                 self.node(id).power = other;
@@ -241,6 +246,9 @@ impl<'a> World<'a> {
             },
             snapshot_every: self.scenario.snapshot_every,
         };
+        if let Err(reason) = self.interrupt_recovery(id, &mut disk) {
+            return self.on_death(id, &format!("could not recover: {reason}"));
+        }
         let found = disk.sizes();
         let replica = match guarded(|| Replica::open(cfg, disk)) {
             Ok(replica) => replica,
@@ -261,6 +269,23 @@ impl<'a> World<'a> {
         let life = node.life;
         self.queue.after(phase, Event::Tick { node: id, life });
         self.observe_boot(id);
+    }
+
+    /// Now and then the power fails again while the node is still recovering its log.
+    fn interrupt_recovery(&mut self, id: NodeId, disk: &mut SimDisk) -> Result<(), String> {
+        let dice = self.dice(Purpose::Recovery).sub(id).sub(self.queue.now());
+        if !dice.sub(0).percent(RECOVERY_INTERRUPTED_PERCENT) {
+            return Ok(());
+        }
+        disk.fail_after(dice.sub(1).between(1, 5) as u32);
+        let outcome = guarded(|| Wal::open(disk, self.bugs));
+        if disk.restore_power() {
+            disk.crash(dice.sub(2));
+            self.rec.probes.interrupted_recoveries += 1;
+            return Ok(());
+        }
+        // It was done before the power could fail. Then it starts once more for good.
+        outcome.map(|_| ())
     }
 
     fn on_death(&mut self, id: NodeId, reason: &str) {
@@ -415,14 +440,20 @@ impl<'a> World<'a> {
         if !node.is_up() {
             return;
         }
-        let was_syncing = node.syncing.is_some();
         let unread = node.lose_memory();
         if let Power::On(replica) = std::mem::replace(&mut node.power, Power::Dead) {
-            let writes_snapshot = was_syncing && replica.snapshot_index() != node.seen_snapshot;
+            let writes_snapshot =
+                node.was_syncing && replica.snapshot_index() != node.seen_snapshot;
             let mut disk = replica.into_disk();
-            let loss = disk.crash(dice);
+            let killed = dice.sub(0).percent(KILL_PERCENT);
+            let loss = if killed {
+                PowerLoss::default()
+            } else {
+                disk.crash(dice)
+            };
             node.power = Power::Off(disk);
             let probes = &mut self.rec.probes;
+            probes.kills += u64::from(killed);
             probes.crashes_during_snapshot += u64::from(writes_snapshot);
             probes.dirty_power_losses += u64::from(loss.dirty_files > 0);
             probes.multi_file_power_losses += u64::from(loss.dirty_files > 1);

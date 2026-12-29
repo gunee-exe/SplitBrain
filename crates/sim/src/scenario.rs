@@ -63,7 +63,8 @@ pub struct Fault {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum FaultKind {
-    /// Power loss; the node restarts from its disk when the fault heals.
+    /// Power loss, or just the death of the process; the node restarts from its disk when the
+    /// fault heals. The power may then fail once more in the middle of recovery.
     Crash { node: u8 },
     /// `group` and the rest cannot talk to each other. Clients reach both sides.
     Partition { group: Vec<u8> },

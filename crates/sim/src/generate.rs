@@ -53,6 +53,11 @@ pub struct Profile {
     /// One random partition right after the other: leaders come and go, and sides that never
     /// talked to each other suddenly do.
     shifting_partition: Rate,
+    /// All nodes go down within a few milliseconds. The duration is that of each outage.
+    power_cut: Rate,
+    /// For a moment everything from and to one node takes longer than an election. The network
+    /// delivers it when the cluster has long moved on.
+    late_burst: Rate,
 }
 
 impl Profile {
@@ -67,7 +72,7 @@ impl Profile {
         drop_ppm: &[0, 0, 5_000, 50_000],
         dup_ppm: &[0, 0, 5_000, 50_000],
         disk_max_us: &[200, 1_000, 5_000, 20_000],
-        snapshot_every: &[0, 4, 10, 30],
+        snapshot_every: &[0, 2, 4, 10, 30],
         max_batch: &[1, 2, 4, 64, 64, 64],
         crash: rate(60, 5, (10, 500)),
         partition: rate(50, 4, (50, 700)),
@@ -75,9 +80,11 @@ impl Profile {
         pause: rate(25, 3, (50, 600)),
         clock_rate: rate(20, 2, (200, 1_500)),
         slow: rate(20, 2, (100, 800)),
-        add_node: rate(20, 2, (100, 800)),
-        remove_node: rate(20, 2, (100, 800)),
+        add_node: rate(20, 6, (100, 800)),
+        remove_node: rate(20, 6, (100, 800)),
         shifting_partition: rate(15, 12, (100, 500)),
+        power_cut: rate(10, 2, (10, 300)),
+        late_burst: rate(25, 6, (5, 250)),
     };
 
     /// No faults and no message loss: the canvas for hints that need a clear shot.
@@ -94,6 +101,8 @@ impl Profile {
         add_node: NEVER,
         remove_node: NEVER,
         shifting_partition: NEVER,
+        power_cut: NEVER,
+        late_burst: NEVER,
         ..Profile::GENERIC
     };
 
@@ -272,6 +281,14 @@ fn draw_faults(dice: Dice, profile: &Profile, nodes: u8, horizon_us: u64) -> Vec
             nodes,
         ));
     }
+    let cuts = dice.sub(kinds.len() as u64 + 1);
+    if cuts.sub(0).percent(profile.power_cut.percent) {
+        faults.extend(cut_power(cuts, profile.power_cut, nodes, horizon_us));
+    }
+    let bursts = dice.sub(kinds.len() as u64 + 2);
+    if bursts.sub(0).percent(profile.late_burst.percent) {
+        faults.extend(delay_bursts(bursts, profile.late_burst, nodes, horizon_us));
+    }
     faults.sort_by_key(|f| f.at_us);
     faults
 }
@@ -290,6 +307,39 @@ fn shift_partitions(dice: Dice, rate: Rate, nodes: u8) -> impl Iterator<Item = F
         };
         at_us += fault.dur_us;
         fault
+    })
+}
+
+fn cut_power(dice: Dice, rate: Rate, nodes: u8, horizon_us: u64) -> impl Iterator<Item = Fault> {
+    let (lo, hi) = (rate.dur_ms.0 * 1_000, rate.dur_ms.1 * 1_000);
+    let count = dice.sub(1).between(1, rate.max_count);
+    (0..count).flat_map(move |i| {
+        let dice = dice.sub(2 + i);
+        let at_us = dice.sub(0).between(0, horizon_us * 9 / 10);
+        (1..=nodes).map(move |node| {
+            let dice = dice.sub(node.into());
+            Fault {
+                at_us: at_us + dice.sub(0).between(0, 5_000),
+                dur_us: dice.sub(1).between(lo, hi),
+                kind: FaultKind::Crash { node },
+            }
+        })
+    })
+}
+
+fn delay_bursts(dice: Dice, rate: Rate, nodes: u8, horizon_us: u64) -> impl Iterator<Item = Fault> {
+    let (lo, hi) = (rate.dur_ms.0 * 1_000, rate.dur_ms.1 * 1_000);
+    let count = dice.sub(1).between(1, rate.max_count);
+    (0..count).map(move |i| {
+        let dice = dice.sub(2 + i);
+        Fault {
+            at_us: dice.sub(0).between(0, horizon_us * 9 / 10),
+            dur_us: dice.sub(1).between(lo, hi),
+            kind: FaultKind::Slow {
+                node: node(dice.sub(2), nodes),
+                extra_us: dice.sub(3).between(60_000, 500_000) as u32,
+            },
+        }
     })
 }
 

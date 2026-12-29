@@ -45,6 +45,52 @@ pub(crate) enum Power {
     Dead,
 }
 
+/// What a node has let others see of its durable state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Promise {
+    term: Term,
+    vote: Option<NodeId>,
+    last_term: Term,
+    last_index: Index,
+}
+
+impl Promise {
+    pub fn of(replica: &Replica<SimDisk>) -> Self {
+        let raft = replica.raft();
+        Promise {
+            term: raft.term(),
+            vote: raft.vote(),
+            last_term: raft.last_term(),
+            last_index: raft.last_index(),
+        }
+    }
+
+    /// Whether a correct node can get from `earlier` to this. Terms only grow, a vote is final,
+    /// and entries are only replaced by those of a later term.
+    pub fn may_follow(self, earlier: Promise) -> bool {
+        let keeps_vote = earlier.vote.is_none() || self.vote == earlier.vote;
+        self.term >= earlier.term
+            && (self.term > earlier.term || keeps_vote)
+            && (self.last_term, self.last_index) >= (earlier.last_term, earlier.last_index)
+    }
+}
+
+impl std::fmt::Display for Promise {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Promise {
+            term,
+            vote,
+            last_term,
+            last_index,
+        } = self;
+        let vote = vote.map_or("nobody".to_owned(), |v| format!("node {v}"));
+        write!(
+            f,
+            "a vote for {vote} in term {term} and a log up to {last_index}@{last_term}"
+        )
+    }
+}
+
 pub(crate) struct Node {
     pub id: NodeId,
     pub power: Power,
@@ -65,6 +111,10 @@ pub(crate) struct Node {
     /// away. Leases that trust the local clock fail exactly here.
     pub missed_tick: bool,
     inbox: VecDeque<Work>,
+    /// Durable state as of the last step that others could see.
+    pub promised: Option<Promise>,
+    /// The last crash interrupted an fsync.
+    pub was_syncing: bool,
     /// Leadership last reported to the invariant checks.
     pub led: Option<Term>,
     /// Snapshot index last reported to them.
@@ -91,6 +141,8 @@ impl Node {
             fsyncs: 0,
             missed_tick: false,
             inbox: VecDeque::new(),
+            promised: None,
+            was_syncing: false,
             led: None,
             seen_snapshot: 0,
             traced: None,
@@ -146,7 +198,7 @@ impl Node {
 
     /// Everything a power loss takes with it. Returns the unread messages.
     pub fn lose_memory(&mut self) -> VecDeque<Work> {
-        self.syncing = None;
+        self.was_syncing = self.syncing.take().is_some();
         self.sync_landed = false;
         self.missed_tick = false;
         self.led = None;
