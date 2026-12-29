@@ -17,6 +17,35 @@ pub struct Report {
     pub stats: Stats,
     pub history: Vec<HistoryOp>,
     pub trace: Vec<TraceEvent>,
+    /// Not part of the JSON.
+    #[serde(skip)]
+    pub probes: Probes,
+}
+
+/// How often the machines got into situations that neither the statistics nor the trace show.
+/// They tell whether the simulator is harsh enough, see `examples/coverage.rs`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Probes {
+    /// Crashes that only killed the process: what it wrote stays, but still is not durable.
+    pub kills: u64,
+    /// Power losses with unsynced writes, and those of them that lost some.
+    pub dirty_power_losses: u64,
+    pub lossy_power_losses: u64,
+    /// ... that damaged what was left of the unsynced writes.
+    pub torn_writes: u64,
+    /// ... with more than one unsynced file.
+    pub multi_file_power_losses: u64,
+    /// Crashes while the segment of a new snapshot was not yet durable.
+    pub crashes_during_snapshot: u64,
+    /// Boots that had to cut off a torn tail.
+    pub torn_recoveries: u64,
+    /// Boots that found more than one log segment.
+    pub multi_segment_recoveries: u64,
+    /// Boots during which the power failed again.
+    pub interrupted_recoveries: u64,
+    /// Requests accepted by a leader that later could not vouch for them.
+    pub abandoned_reads: u64,
+    pub abandoned_writes: u64,
 }
 
 impl Report {

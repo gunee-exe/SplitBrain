@@ -82,6 +82,17 @@ fn tear(data: &mut [u8], span: usize, dice: Dice) {
     }
 }
 
+/// What a power loss did to data that was written but not synced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PowerLoss {
+    /// Files with such data.
+    pub dirty_files: u32,
+    /// Some of it is gone.
+    pub lossy: bool,
+    /// Some of it is garbled.
+    pub torn: bool,
+}
+
 /// In-memory [`Disk`] with crash semantics. `sync` is instantaneous here; the simulator
 /// models its latency by delaying the call.
 #[derive(Clone, Debug, Default)]
@@ -96,11 +107,20 @@ impl SimDisk {
 
     /// Power loss. Synced data survives intact; for the rest, each file keeps a prefix chosen
     /// by `dice`, possibly with a torn end.
-    pub fn crash(&mut self, dice: Dice) {
+    pub fn crash(&mut self, dice: Dice) -> PowerLoss {
+        let mut loss = PowerLoss::default();
         self.files = std::mem::take(&mut self.files)
             .into_iter()
             .filter_map(|(name, file)| {
-                let data = file.survive(dice.sub_str(&name))?;
+                let written = file.live.clone().filter(|live| live.len() > file.shared);
+                let data = file.survive(dice.sub_str(&name));
+                if let Some(written) = written {
+                    let kept = data.as_deref().unwrap_or(&[]);
+                    loss.dirty_files += 1;
+                    loss.lossy |= kept.len() < written.len();
+                    loss.torn |= !kept.is_empty() && !written.starts_with(kept);
+                }
+                let data = data?;
                 let shared = data.len();
                 let file = File {
                     durable: Some(data.clone()),
@@ -110,6 +130,13 @@ impl SimDisk {
                 Some((name, file))
             })
             .collect();
+        loss
+    }
+
+    /// Current size of every file.
+    pub(crate) fn sizes(&self) -> BTreeMap<String, usize> {
+        let size = |(name, file): (&String, &File)| Some((name.clone(), file.live.as_ref()?.len()));
+        self.files.iter().filter_map(size).collect()
     }
 
     fn live_mut(&mut self, name: &str) -> io::Result<&mut File> {

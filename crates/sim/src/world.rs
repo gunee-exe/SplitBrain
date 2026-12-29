@@ -241,10 +241,15 @@ impl<'a> World<'a> {
             },
             snapshot_every: self.scenario.snapshot_every,
         };
+        let found = disk.sizes();
         let replica = match guarded(|| Replica::open(cfg, disk)) {
             Ok(replica) => replica,
             Err(reason) => return self.on_death(id, &format!("could not recover: {reason}")),
         };
+        let left = replica.disk().sizes();
+        let was_cut = |(name, size): (&String, &usize)| left.get(name).is_some_and(|l| l < size);
+        self.rec.probes.torn_recoveries += u64::from(found.iter().any(was_cut));
+        self.rec.probes.multi_segment_recoveries += u64::from(found.len() > 1);
         let phase = self
             .dice(Purpose::ClockPhase)
             .sub(id)
@@ -320,13 +325,36 @@ impl<'a> World<'a> {
                 None => return,
             },
         };
+        let asked = match &input {
+            Input::Client { req, .. } => Some(*req),
+            _ => None,
+        };
         let Power::On(replica) = &mut self.node(id).power else {
             return;
         };
-        match guarded(|| replica.handle(input)) {
+        let result = guarded(|| replica.handle(input));
+        if let Ok(out) = &result {
+            self.count_abandoned(out, asked);
+        }
+        match result {
             Err(reason) => self.on_death(id, &reason),
             Ok(out) if out.needs_sync => self.begin_sync(id, out),
             Ok(out) => self.release(id, out),
+        }
+    }
+
+    /// Requests that were accepted once and are refused now. `asked` was refused on the spot.
+    fn count_abandoned(&mut self, out: &Output, asked: Option<u64>) {
+        for (req, result) in &out.replies {
+            let is_late = Some(*req) != asked && req & OPERATOR == 0;
+            if !is_late || !matches!(result, ClientResult::NotLeader { .. }) {
+                continue;
+            }
+            match &self.clients[(req >> 32) as usize - 1].in_flight {
+                Some(op) if op.cmd.op.is_read() => self.rec.probes.abandoned_reads += 1,
+                Some(_) => self.rec.probes.abandoned_writes += 1,
+                None => {}
+            }
         }
     }
 
@@ -387,11 +415,19 @@ impl<'a> World<'a> {
         if !node.is_up() {
             return;
         }
+        let was_syncing = node.syncing.is_some();
         let unread = node.lose_memory();
         if let Power::On(replica) = std::mem::replace(&mut node.power, Power::Dead) {
+            let writes_snapshot = was_syncing && replica.snapshot_index() != node.seen_snapshot;
             let mut disk = replica.into_disk();
-            disk.crash(dice);
+            let loss = disk.crash(dice);
             node.power = Power::Off(disk);
+            let probes = &mut self.rec.probes;
+            probes.crashes_during_snapshot += u64::from(writes_snapshot);
+            probes.dirty_power_losses += u64::from(loss.dirty_files > 0);
+            probes.multi_file_power_losses += u64::from(loss.dirty_files > 1);
+            probes.lossy_power_losses += u64::from(loss.lossy);
+            probes.torn_writes += u64::from(loss.torn);
         }
         self.rec.stats.crashes += 1;
         self.drop_unread(unread);

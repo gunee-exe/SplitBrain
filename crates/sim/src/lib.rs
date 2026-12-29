@@ -25,7 +25,7 @@ mod world;
 
 pub use disk::SimDisk;
 pub use generate::Profile;
-pub use report::{HistoryOp, Report, Rule, Stats, Violation};
+pub use report::{HistoryOp, Probes, Report, Rule, Stats, Violation};
 pub use scenario::{
     DiskCfg, Fault, FaultKind, InvalidScenario, Net, Scenario, DEFAULT_MAX_BATCH, MAX_NODES,
 };

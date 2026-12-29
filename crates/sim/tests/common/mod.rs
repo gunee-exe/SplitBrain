@@ -1,5 +1,6 @@
 #![allow(dead_code)] // each test binary uses a part of this
-use sb_sim::{run, Report, RunOpts, Scenario};
+use sb_raft::{Bug, BugSet};
+use sb_sim::{run, Profile, Report, RunOpts, Scenario};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -22,12 +23,42 @@ pub fn env_u64(name: &str, default: u64) -> u64 {
     })
 }
 
+/// Half the seeds use the generic profile. The others go where the bugs are: the profile that
+/// provokes a bug is also the harshest test of the code that avoids it.
+pub fn soak_scenario(seed: u64) -> Scenario {
+    let bug = Bug::ALL[(seed / 2) as usize % Bug::ALL.len()];
+    let provoked = BugSet::NONE.with(bug);
+    let profile = match seed % 2 {
+        0 => Profile::GENERIC,
+        _ => Profile::for_bugs(provoked),
+    };
+    Scenario::generate_from(seed, BugSet::NONE, &profile)
+}
+
 /// Runs `generate(seed)` for all `seeds` on `SB_THREADS` threads and hands each report to
 /// `visit`, in no particular order.
 pub fn sweep(
     seeds: std::ops::Range<u64>,
     generate: impl Fn(u64) -> Scenario + Sync,
     mut visit: impl FnMut(&Scenario, &Report) + Send,
+) {
+    let examine = |scenario: Scenario| {
+        let report = run(&scenario, &HUNT);
+        (scenario, report)
+    };
+    sweep_with(
+        seeds,
+        |seed| examine(generate(seed)),
+        |(s, r)| visit(&s, &r),
+    );
+}
+
+/// Calls `examine(seed)` for all `seeds` on `SB_THREADS` threads and hands each result to
+/// `visit`, in no particular order.
+pub fn sweep_with<T>(
+    seeds: std::ops::Range<u64>,
+    examine: impl Fn(u64) -> T + Sync,
+    mut visit: impl FnMut(T) + Send,
 ) {
     let next = AtomicU64::new(seeds.start);
     let visit = Mutex::new(&mut visit);
@@ -38,9 +69,8 @@ pub fn sweep(
                 if seed >= seeds.end {
                     return;
                 }
-                let scenario = generate(seed);
-                let report = run(&scenario, &HUNT);
-                visit.lock().unwrap()(&scenario, &report);
+                let result = examine(seed);
+                visit.lock().unwrap()(result);
             });
         }
     });

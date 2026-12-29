@@ -2,7 +2,7 @@
 use crate::dice::Fingerprint;
 use crate::invariants::{Finding, Invariants, LeaderLog};
 use crate::queue::Micros;
-use crate::report::{HistoryOp, Report, Rule, Stats, Violation};
+use crate::report::{HistoryOp, Probes, Report, Rule, Stats, Violation};
 use crate::trace::{TraceEvent, TraceKind};
 use sb_check::{check_kv, Operation, Verdict};
 use sb_raft::Message;
@@ -13,6 +13,7 @@ const LINEARIZABILITY_BUDGET: u64 = 2_000_000;
 
 pub(crate) struct Recorder {
     pub stats: Stats,
+    pub probes: Probes,
     pub invariants: Invariants,
     pub history: Vec<HistoryOp>,
     fingerprint: Fingerprint,
@@ -24,6 +25,7 @@ impl Recorder {
     pub fn new(trace: bool) -> Self {
         Recorder {
             stats: Stats::default(),
+            probes: Probes::default(),
             invariants: Invariants::default(),
             history: Vec::new(),
             fingerprint: Fingerprint::default(),
@@ -131,6 +133,7 @@ impl Recorder {
             stats: self.stats,
             history: self.history,
             trace,
+            probes: self.probes,
         }
     }
 }

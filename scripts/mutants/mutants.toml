@@ -1,0 +1,276 @@
+# Subtle mistakes that the bug zoo does not contain. `scripts/mutants.py` makes them one at a
+# time in a scratch copy and measures how many random scenarios it takes to notice. Nothing in
+# the simulator knows about any of them.
+#
+# `find` must occur exactly once in `file`; it is replaced by `replace`.
+
+# ---- raft: elections ----
+
+[[mutant]]
+name = "vote-twice"
+why = "a vote is granted even if this term's vote is already gone"
+file = "crates/raft/src/election.rs"
+find = "let granted = vote_is_free && log_is_good;"
+replace = "let granted = (vote_is_free || !pre) && log_is_good;"
+
+[[mutant]]
+name = "own-vote-unrecorded"
+why = "a candidate does not record that it voted for itself, and votes again"
+file = "crates/raft/src/election.rs"
+find = "        self.hard_state.vote = Some(self.cfg.id);\n"
+replace = ""
+
+[[mutant]]
+name = "log-check-by-length"
+why = "the longer log wins, whatever its last term"
+file = "crates/raft/src/log.rs"
+find = "(last_term, last_index) >= (self.last_term(), self.last_index())"
+replace = "last_index >= self.last_index() || last_term > self.last_term()"
+
+[[mutant]]
+name = "log-check-by-term"
+why = "among logs with the same last term, the length is ignored"
+file = "crates/raft/src/log.rs"
+find = "(last_term, last_index) >= (self.last_term(), self.last_index())"
+replace = "last_term >= self.last_term()"
+
+[[mutant]]
+name = "pre-vote-counts-as-vote"
+why = "a late pre-vote grant is counted in the real election"
+file = "crates/raft/src/election.rs"
+find = "Role::Candidate => !pre && term == self.term(),"
+replace = "Role::Candidate => term == self.term(),"
+
+[[mutant]]
+name = "late-votes-count"
+why = "votes granted in an earlier term are counted in this one"
+file = "crates/raft/src/election.rs"
+find = "Role::Candidate => !pre && term == self.term(),"
+replace = "Role::Candidate => !pre && term <= self.term(),"
+
+[[mutant]]
+name = "outsider-votes"
+why = "a server that is not a voter counts its own vote"
+file = "crates/raft/src/election.rs"
+find = "self.votes.intersection(voters).count() < "
+replace = "self.votes.len().min(voters.len()) < "
+
+[[mutant]]
+name = "vote-in-the-past"
+why = "a vote request of an earlier term is considered like any other"
+file = "crates/raft/src/election.rs"
+find = "        if term < self.term() {\n            return self.reply_to_vote"
+replace = "        if pre && term < self.term() {\n            return self.reply_to_vote"
+
+[[mutant]]
+name = "last-term-lost-in-snapshot"
+why = "a log that was compacted completely claims to end in term 0"
+file = "crates/raft/src/log.rs"
+find = ".map_or(self.snapshot.meta.last_term, |e| e.term)"
+replace = ".map_or(0, |e| e.term)"
+
+# ---- raft: replication ----
+
+[[mutant]]
+name = "obey-deposed-leader"
+why = "entries from the leader of an earlier term are accepted"
+file = "crates/raft/src/election.rs"
+find = "        if term < self.term() {\n            // Tells a deposed leader."
+replace = "        if term + 1 < self.term() {\n            // Tells a deposed leader."
+
+[[mutant]]
+name = "commit-beyond-verified"
+why = "a follower commits as far as the leader did, checked or not"
+file = "crates/raft/src/follower.rs"
+find = "self.commit.max(leader_commit.min(covered))"
+replace = "self.commit.max(leader_commit.min(self.log.last_index()))"
+
+[[mutant]]
+name = "acknowledge-whole-log"
+why = "a follower acknowledges its whole log instead of the part just compared"
+file = "crates/raft/src/follower.rs"
+find = "self.reply_to_append(from, true, covered.max(self.commit), seq);"
+replace = "self.reply_to_append(from, true, self.log.last_index(), seq);"
+
+[[mutant]]
+name = "gap-check-only"
+why = "a follower checks that the previous entry exists, but not its term"
+file = "crates/raft/src/follower.rs"
+find = "self.log.term_at(prev_index) != Some(prev_term)"
+replace = "self.log.term_at(prev_index).is_none_or(|t| t > prev_term)"
+
+[[mutant]]
+name = "acks-from-another-term"
+why = "acknowledgements given to the same leader in an earlier term still count"
+file = "crates/raft/src/leader.rs"
+find = "        if term < self.hard_state.term {\n            return;\n        }\n"
+replace = ""
+
+[[mutant]]
+name = "persisted-mark-stays"
+why = "after a truncation the replacing entries are taken for already persisted"
+file = "crates/raft/src/log.rs"
+find = "        self.persisted = self.persisted.min(index);\n"
+replace = ""
+
+[[mutant]]
+name = "snapshot-drops-tail"
+why = "a snapshot replaces the whole log even if it matches, acknowledged tail included"
+file = "crates/raft/src/follower.rs"
+find = "if self.log.term_at(last_index) != Some(last_term) {"
+replace = "if last_term > 0 {"
+
+# ---- raft: reads and membership ----
+
+[[mutant]]
+name = "read-joins-old-round"
+why = "a read is confirmed by answers to messages sent before it arrived"
+file = "crates/raft/src/read.rs"
+find = "seq: self.lead.seq + 1,"
+replace = "seq: self.lead.seq,"
+
+[[mutant]]
+name = "config-survives-truncation"
+why = "a membership change stays in force when its entry is overwritten"
+file = "crates/raft/src/log.rs"
+find = "        self.configs.retain(|(at, _)| *at <= index);\n"
+replace = ""
+
+[[mutant]]
+name = "compaction-adopts-latest-config"
+why = "after a compaction, a pending membership change counts as part of the snapshot"
+file = "crates/raft/src/log.rs"
+find = "let membership = self.membership_at(index);"
+replace = "let membership = self.membership().clone();"
+
+[[mutant]]
+name = "overlapping-changes"
+why = "a second membership change may start before the first is committed"
+file = "crates/raft/src/reconfigure.rs"
+find = "let one_in_flight = self.log.config_index() > self.commit;"
+replace = "let one_in_flight = false;"
+
+# ---- replica ----
+
+[[mutant]]
+name = "ok-by-index"
+why = "a write is acknowledged when its index is applied, whoever's entry that is"
+file = "crates/replica/src/lib.rs"
+find = "let result = if pending.term == entry.term {"
+replace = "let result = if pending.term <= entry.term {"
+
+[[mutant]]
+name = "ok-by-snapshot"
+why = "a snapshot that covers the index of a write is taken as its success"
+file = "crates/replica/src/lib.rs"
+find = "        for req in self.writes.take_up_to(self.applied) {\n            out.replies.push((req, self.not_leader()));"
+replace = "        for req in self.writes.take_up_to(self.applied) {\n            out.replies.push((req, ClientResult::Ok(Reply::Done)));"
+
+[[mutant]]
+name = "snapshot-forgets-vote"
+why = "the segment that starts with a snapshot records the term, but not the vote"
+file = "crates/replica/src/lib.rs"
+find = ".install_snapshot(&mut self.disk, snapshot, self.hard_state, tail)?;"
+replace = ".install_snapshot(&mut self.disk, snapshot, HardState { vote: None, ..self.hard_state }, tail)?;"
+
+[[mutant]]
+name = "snapshot-not-synced"
+why = "a received snapshot is acknowledged before it is durable"
+file = "crates/replica/src/lib.rs"
+find = "        self.snapshot_index = last_index;\n        out.needs_sync = true;\n"
+replace = "        self.snapshot_index = last_index;\n"
+
+[[mutant]]
+name = "vote-not-synced"
+why = "a vote is written but only entries ask for an fsync"
+file = "crates/replica/src/lib.rs"
+find = "            out.needs_sync = true;\n            if let Some(first)"
+replace = "            out.needs_sync |= !ready.entries.is_empty();\n            if let Some(first)"
+
+[[mutant]]
+name = "snapshot-with-pending-config"
+why = "a snapshot records the latest membership, even if it is not committed"
+file = "crates/replica/src/lib.rs"
+find = "membership: self.raft.membership_at(self.applied),"
+replace = "membership: self.raft.membership().clone(),"
+
+# ---- storage ----
+
+[[mutant]]
+name = "delete-before-sync"
+why = "the old segment is deleted before the new one is durable"
+file = "crates/storage/src/wal/mod.rs"
+find = "        self.obsolete.push(self.segment);\n"
+replace = "        disk.delete(&file_name(self.segment))?;\n"
+
+[[mutant]]
+name = "torn-tail-kept"
+why = "new records are appended after the garbage a crash left"
+file = "crates/storage/src/wal/mod.rs"
+find = "        if torn {\n"
+replace = "        if torn && segment.valid_len == 0 {\n"
+
+[[mutant]]
+name = "repair-not-synced"
+why = "recovery cuts off a torn tail without making that durable"
+file = "crates/storage/src/wal/mod.rs"
+find = "        if torn || ids.len() > 1 {\n"
+replace = "        if ids.len() > 1 {\n"
+
+[[mutant]]
+name = "recovery-trusts-page-cache"
+why = "recovery acts on data that may never have reached the disk"
+file = "crates/storage/src/wal/mod.rs"
+find = "        disk.sync()?;\n        let ids = segments(disk)?;"
+replace = "        let ids = segments(disk)?;"
+
+[[mutant]]
+name = "oldest-segment-wins"
+why = "with two segments on disk, recovery reads the one the snapshot replaced"
+file = "crates/storage/src/wal/mod.rs"
+find = "    for id in ids.iter().rev() {"
+replace = "    for id in ids.iter() {"
+
+[[mutant]]
+name = "zeros-are-a-record"
+why = "a tail of zeros is read as an empty record with a matching checksum"
+file = "crates/storage/src/wal/record.rs"
+find = "        if len == 0 {\n            return None;\n        }\n"
+replace = ""
+
+[[mutant]]
+name = "replay-keeps-replaced-entries"
+why = "recovery does not remove entries that a later batch replaced"
+file = "crates/storage/src/wal/recovery.rs"
+find = "                log.truncate(keep);\n"
+replace = "                log.truncate(keep.max(log.len().saturating_sub(1)));\n"
+
+# ---- kv ----
+
+[[mutant]]
+name = "only-latest-retry-recognised"
+why = "a duplicate that arrives after the client moved on is applied again"
+file = "crates/kv/src/store.rs"
+find = "if cmd.seq <= last.seq {"
+replace = "if cmd.seq == last.seq {"
+
+[[mutant]]
+name = "retry-told-done"
+why = "a recognised retry is answered without the original result"
+file = "crates/kv/src/store.rs"
+find = "return last.reply.clone();"
+replace = "return Reply::Done;"
+
+[[mutant]]
+name = "snapshot-loses-replies"
+why = "a snapshot keeps the sessions, but not what the clients were told"
+file = "crates/kv/src/snapshot.rs"
+find = "w.reply(&session.reply);"
+replace = "w.reply(&crate::Reply::Done);"
+
+[[mutant]]
+name = "swap-creates"
+why = "a compare-and-swap that expects nothing always succeeds"
+file = "crates/kv/src/store.rs"
+find = "let swap = data.get(key) == expect.as_ref();"
+replace = "let swap = expect.is_none() || data.get(key) == expect.as_ref();"
