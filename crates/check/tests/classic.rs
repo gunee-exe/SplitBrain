@@ -197,6 +197,17 @@ fn competing_compare_and_swaps_have_one_winner() {
     assert_eq!(reject(race(true)), [1, 2]);
 }
 
+/// All overlap, and only one order works: the reverse of the one in which they were called.
+#[test]
+fn a_chain_of_swaps_is_followed_through_any_crowd() {
+    let swaps = (0..8u64).map(|i| {
+        let from = (i < 7).then(|| format!("v{}", i + 1));
+        let swap = cas("k", from.as_deref(), &format!("v{i}"));
+        ok(i, i, 100, swap, Reply::Swapped(true))
+    });
+    assert_eq!(accept(swaps), [8, 7, 6, 5, 4, 3, 2, 1]);
+}
+
 #[test]
 fn a_failed_swap_needs_a_reason() {
     reject([ok(1, 0, 10, cas("k", None, "a"), Reply::Swapped(false))]);
