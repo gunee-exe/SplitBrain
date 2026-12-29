@@ -150,3 +150,21 @@ fn a_leader_on_its_way_out_does_not_vouch_for_itself() {
         "2 alone is not a majority of {{2, 3}}"
     );
 }
+
+#[test]
+fn an_older_acknowledgement_arriving_late_takes_nothing_back() {
+    let mut c = Cluster::new(5);
+    c.elect(1);
+    c.tick(1);
+    c.tick(1);
+    let mut earlier = std::mem::take(&mut c.wire);
+    earlier.retain(|p| p.to == 2);
+    c.read(1, 7).unwrap();
+    let mut own_round = std::mem::take(&mut c.wire);
+    own_round.retain(|p| p.to <= 3);
+    // Server 2 answers the round and then a heartbeat from before it, server 3 the round.
+    own_round.splice(1..1, earlier);
+    c.wire = own_round;
+    c.settle();
+    assert_eq!(served(&c, 1), [7]);
+}

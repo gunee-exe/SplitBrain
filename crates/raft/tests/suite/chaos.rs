@@ -87,6 +87,10 @@ fn run(seed: u64, bugs: BugSet) -> Cluster {
         )
     }));
     let weather = Weather::new(&mut rng);
+    if bugs.is_empty() {
+        c.batching_seed = seed;
+        c.batching = [0, 20, 60, 85][seed as usize % 4];
+    }
     for ctx in 0..STEPS {
         disturb(&mut c, &mut rng, &weather);
         work(&mut c, &mut rng, &weather, ctx);
@@ -231,6 +235,7 @@ fn deliver(c: &mut Cluster, rng: &mut Rng, weather: &Weather) {
 
 /// Once the faults stop, the cluster must elect a leader and bring every voter up to date.
 fn recover(c: &mut Cluster) {
+    c.batching = 0;
     c.heal();
     for id in c.down.clone() {
         c.restart(id);
@@ -275,6 +280,46 @@ fn correct_mode_survives_every_seed() {
     // Guard against a harness that is safe because nothing happens.
     println!("{entries} entries, {reads} reads, up to term {terms}, {snapshots} snapshots");
     assert!(entries > 10 * seeds() && reads as u64 > seeds() && terms > 10 && snapshots > 100);
+}
+
+/// The faults need not all go away: with a minority dead, or one link broken for good in one or
+/// both directions, there must still be progress, and a leader that stays.
+#[test]
+fn lasting_minor_faults_neither_stop_nor_unsettle_the_cluster() {
+    for seed in 0..seeds() / 4 {
+        let mut rng = Rng(seed);
+        let n = 3 + rng.below(3);
+        let mut c = Cluster::with(n, |cfg| cfg.seed = seed);
+        let mut weather = Weather::new(&mut rng);
+        weather.reconfigs = 0;
+        for ctx in 0..600 {
+            disturb(&mut c, &mut rng, &weather);
+            work(&mut c, &mut rng, &weather, ctx);
+        }
+        c.heal();
+        for id in c.down.clone() {
+            c.restart(id);
+        }
+        let a = 1 + rng.below(n);
+        let b = 1 + (a + rng.below(n - 1)) % n;
+        match rng.below(3) {
+            0 => (0..(n - 1) / 2).for_each(|k| c.crash(1 + (a + k) % n)),
+            1 => c.cut_between(a, b),
+            _ => _ = c.cut.insert((a, b)),
+        }
+        c.run(150);
+        let leader = c.leader().expect("no leader");
+        let (term, before) = (c.raft(leader).term(), c.ledger.len());
+        c.propose(leader, "more").unwrap();
+        c.run(300);
+        assert!(c.ledger.len() > before, "seed {seed}: no progress");
+        assert_eq!(
+            (c.leader(), c.raft(leader).term()),
+            (Some(leader), term),
+            "seed {seed}: leadership churns"
+        );
+        c.assert_safe();
+    }
 }
 
 #[test]

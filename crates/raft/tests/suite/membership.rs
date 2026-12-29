@@ -236,3 +236,55 @@ fn growing_from_one_and_shrinking_back() {
     assert_eq!(c.raft(1).commit_index(), 9);
     c.assert_safe();
 }
+
+fn acknowledge(c: &mut Cluster, from: NodeId, match_index: Index, seq: u64) {
+    let term = c.raft(1).term();
+    let msg = Message::AppendReply {
+        term,
+        success: true,
+        match_index,
+        seq,
+    };
+    c.step(Packet { from, to: 1, msg });
+}
+
+#[test]
+fn a_removed_leader_does_not_leave_over_an_earlier_commit() {
+    let mut c = Cluster::new(3);
+    c.elect(1);
+    c.wire.clear();
+    let before = c.propose(1, "x").unwrap();
+    c.propose_config(1, 2..=3).unwrap();
+    let seq = c.wire.iter().filter_map(|p| match &p.msg {
+        Message::Append { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    let seq = seq.max().unwrap();
+    // Both have the entry before the change, neither has the change.
+    for id in [2, 3] {
+        acknowledge(&mut c, id, before, seq);
+    }
+    let raft = c.raft(1);
+    assert_eq!((raft.commit_index(), raft.role()), (before, Role::Leader));
+}
+
+#[test]
+fn acknowledgements_from_before_a_removal_do_not_count_after_the_return() {
+    // Server 3 may have been given a blank disk in between.
+    let mut c = Cluster::new(3);
+    c.elect(1);
+    let index = c.propose(1, "x").unwrap();
+    let seq = c.wire.iter().find_map(|p| match &p.msg {
+        Message::Append { seq, .. } if p.to == 3 => Some(*seq),
+        _ => None,
+    });
+    c.settle();
+    assert_eq!(c.raft(1).match_index(3), Some(index));
+    c.propose_config(1, 1..=2).unwrap();
+    c.settle();
+    c.cut_between(1, 3);
+    c.propose_config(1, 1..=3).unwrap();
+    c.settle();
+    acknowledge(&mut c, 3, index, seq.unwrap());
+    assert_eq!(c.raft(1).match_index(3), Some(0));
+}

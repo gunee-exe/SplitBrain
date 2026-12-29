@@ -197,3 +197,11 @@ fn compaction_ignores_old_and_premature_snapshots() {
         (4, Some(1), 4)
     );
 }
+
+#[test]
+fn compaction_does_not_swallow_commits_the_host_has_not_seen() {
+    let mut raft = follower(1, &[1, 1, 1]);
+    raft.step(2, append(1, (3, 1), vec![], 3));
+    raft.compact(snapshot(2, 1, members(1..=3)));
+    assert_eq!(raft.ready().committed, log_of(&[1; 3]));
+}

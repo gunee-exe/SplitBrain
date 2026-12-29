@@ -284,3 +284,49 @@ fn a_node_with_a_higher_term_can_rejoin() {
     assert_eq!(c.hosts[&3].applied, c.ledger.len());
     c.assert_safe();
 }
+
+#[test]
+fn granting_a_vote_restarts_the_timer_but_refusing_one_does_not() {
+    // A hopeless candidate that keeps raising the term must not hold back a better one.
+    let last = (3, 2);
+    for (candidate, granted) in [(last, true), ((9, 1), false)] {
+        let boot = |term| Raft::new(config(1, members(1..=3)), restored(term, &[1, 1, 2]));
+        let mut raft = boot(3);
+        for _ in 1..ELECTION_TICKS {
+            assert!(drive(&mut raft, Raft::tick).messages.is_empty());
+        }
+        let ready = drive(&mut raft, |r| r.step(2, vote(4, candidate, false)));
+        assert_eq!(vote_reply(&ready).unwrap().1, granted);
+        let timeout = ticks_to_campaign(&mut boot(4));
+        let elapsed = if granted { 0 } else { ELECTION_TICKS - 1 };
+        assert_eq!(ticks_to_campaign(&mut raft), timeout - elapsed);
+    }
+}
+
+#[test]
+fn a_term_that_has_a_leader_has_no_votes_left() {
+    // We never voted in term 1 ourselves, but its leader must have had a majority.
+    let mut raft = Raft::new(config(1, members(1..=3)), Restored::default());
+    drive(&mut raft, |r| r.step(2, append(1, (0, 0), vec![], 0)));
+    for _ in 0..ELECTION_TICKS {
+        drive(&mut raft, Raft::tick);
+    }
+    assert_eq!((raft.leader_hint(), raft.vote()), (Some(2), None));
+    let ready = drive(&mut raft, |r| r.step(3, vote(1, (5, 1), false)));
+    assert_eq!(vote_reply(&ready), Some((1, false)));
+}
+
+#[test]
+fn a_pre_vote_for_another_term_does_not_count() {
+    let mut raft = Raft::new(config(1, members(1..=3)), restored(4, &[]));
+    ticks_to_campaign(&mut raft);
+    for (term, role) in [(4, Role::PreCandidate), (5, Role::Candidate)] {
+        let grant = Message::VoteReply {
+            term,
+            granted: true,
+            pre: true,
+        };
+        drive(&mut raft, |r| r.step(2, grant));
+        assert_eq!(raft.role(), role);
+    }
+}

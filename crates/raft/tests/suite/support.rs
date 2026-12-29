@@ -220,6 +220,10 @@ pub struct Cluster {
     pub cut: BTreeSet<(NodeId, NodeId)>,
     pub wire: Vec<Packet>,
     pub ledger: Ledger,
+    /// Percentage of inputs after which the host does not call `ready()` yet, so that the node
+    /// takes several in a row. Pseudo-random, from its own stream.
+    pub batching: u64,
+    pub batching_seed: u64,
 }
 
 impl Cluster {
@@ -265,6 +269,8 @@ impl Cluster {
             cut: BTreeSet::new(),
             wire: Vec::new(),
             ledger: Ledger::default(),
+            batching: 0,
+            batching_seed: 0,
         }
     }
 
@@ -316,7 +322,11 @@ impl Cluster {
 
     pub fn input<T>(&mut self, id: NodeId, f: impl FnOnce(&mut Raft) -> T) -> T {
         let result = f(&mut self.hosts.get_mut(&id).unwrap().raft);
-        self.process_ready(id, true);
+        let lcg = self.batching_seed.wrapping_mul(0x5851_f42d_4c95_7f2d);
+        self.batching_seed = lcg.wrapping_add(0x1405_7b7e_f767_814f);
+        if (self.batching_seed >> 40) % 100 >= self.batching {
+            self.process_ready(id, true);
+        }
         result
     }
 
@@ -393,6 +403,7 @@ impl Cluster {
     }
 
     pub fn compact(&mut self, id: NodeId) {
+        self.process_ready(id, true);
         let host = self.hosts.get_mut(&id).unwrap();
         let last_index = host.applied;
         let meta = SnapshotMeta {

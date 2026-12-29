@@ -291,3 +291,102 @@ fn followers_refuse_proposals_and_name_the_leader() {
     assert_eq!(c.propose_config(2, 1..=4), Err(refused));
     assert_eq!(c.read(2, 1), Err(refused));
 }
+
+/// Numbers of the messages on the wire from the leader to `to`, oldest first. Takes them all off.
+fn sent_to(c: &mut Cluster, to: NodeId) -> Vec<u64> {
+    let sent = std::mem::take(&mut c.wire).into_iter();
+    sent.filter(|p| p.to == to)
+        .map(|p| match p.msg {
+            Message::Append { seq, .. } => seq,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+fn answer(c: &mut Cluster, from: NodeId, success: bool, match_index: Index, seq: u64) {
+    let term = c.raft(1).term();
+    let msg = Message::AppendReply {
+        term,
+        success,
+        match_index,
+        seq,
+    };
+    c.step(Packet { from, to: 1, msg });
+}
+
+#[test]
+fn a_second_rejection_from_the_same_burst_does_not_rewind_again() {
+    let mut c = Cluster::new(3);
+    c.elect(1);
+    for data in ["a", "b", "c"] {
+        c.propose(1, data).unwrap();
+    }
+    // The first of three is lost, so the follower rejects the other two.
+    let burst = sent_to(&mut c, 2);
+    answer(&mut c, 2, false, 1, burst[1]);
+    assert_eq!(c.raft(1).next_index(2), Some(2));
+    let probe = sent_to(&mut c, 2);
+    answer(&mut c, 2, true, 2, probe[0]);
+    assert_eq!(c.raft(1).next_index(2), Some(5));
+    answer(&mut c, 2, false, 1, burst[2]);
+    assert_eq!(c.raft(1).next_index(2), Some(5));
+}
+
+#[test]
+fn replies_that_overtook_each_other_do_not_undo_a_match() {
+    let mut c = Cluster::new(3);
+    c.elect(1);
+    c.propose(1, "a").unwrap();
+    c.propose(1, "b").unwrap();
+    let sent = sent_to(&mut c, 2);
+    answer(&mut c, 2, true, 3, sent[1]);
+    answer(&mut c, 2, true, 2, sent[0]);
+    assert_eq!(c.raft(1).match_index(2), Some(3));
+    // A rejection from before that says less than we know.
+    answer(&mut c, 2, false, 0, sent[1]);
+    let raft = c.raft(1);
+    assert_eq!(
+        (raft.match_index(2), raft.next_index(2)),
+        (Some(3), Some(4))
+    );
+}
+
+#[test]
+fn a_hint_never_points_into_the_committed_prefix() {
+    let mut raft = follower(1, &[1, 1, 1, 1]);
+    drive(&mut raft, |r| r.step(2, append(1, (2, 1), vec![], 2)));
+    let ready = drive(&mut raft, |r| r.step(3, append(2, (4, 2), vec![], 2)));
+    assert_eq!(append_reply(&ready), (2, false, 2));
+}
+
+#[test]
+fn a_follower_that_lost_acknowledged_entries_is_not_asked_in_a_loop() {
+    // Its disk broke a promise. Nobody can repair that, but the leader must keep its head.
+    let mut c = Cluster::new(3);
+    c.elect(1);
+    c.propose(1, "x").unwrap();
+    c.run(4);
+    c.hosts.get_mut(&2).unwrap().disk.entries.clear();
+    c.restart(2);
+    c.run(4);
+    assert_eq!((c.leader(), c.raft(1).match_index(2)), (Some(1), Some(2)));
+    c.propose(1, "y").unwrap();
+    c.run(4);
+    assert_eq!(c.hosts[&3].applied, 3);
+}
+
+#[test]
+fn a_follower_claiming_more_than_the_leader_has_is_not_believed() {
+    let mut c = Cluster::new(3);
+    c.elect(1);
+    c.tick(1);
+    c.tick(1);
+    let sent = sent_to(&mut c, 2);
+    answer(&mut c, 2, true, 99, sent[0]);
+    let raft = c.raft(1);
+    assert_eq!(
+        (raft.match_index(2), raft.next_index(2)),
+        (Some(1), Some(2))
+    );
+    assert_eq!(raft.commit_index(), 1);
+}
