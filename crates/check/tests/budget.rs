@@ -84,3 +84,26 @@ fn an_impossible_reply_is_found_even_when_the_full_search_gives_up() {
         "{verdict:?}"
     );
 }
+
+/// The budget is meant to bound the time as well. Nothing here takes any searching, so what is
+/// left is the overhead, which used to grow with the cube of the length: 90 s for this one.
+#[test]
+fn long_histories_of_one_key_take_seconds_not_minutes() {
+    let ops = (0..4_000u64).flat_map(|i| {
+        let v = format!("v{i};");
+        [
+            ok(1, 20 * i, 20 * i + 5, put("k", &v), Reply::Done),
+            ok(2, 20 * i + 10, 20 * i + 15, get("k"), value(&v)),
+        ]
+    });
+    let mut ops: Vec<KvOperation> = ops.collect();
+    let began = std::time::Instant::now();
+    let good = check_kv(&history(ops.clone()), 1_000_000);
+    assert!(matches!(good, Verdict::Linearizable { .. }), "{good:?}");
+    ops.push(ok(3, 90_000, 90_001, get("k"), value("v0;")));
+    let Verdict::Violation { culprits, .. } = check_kv(&history(ops), 1_000_000) else {
+        panic!("accepted a stale read")
+    };
+    assert_eq!(culprits, [1, 7_999, 8_001]);
+    assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
+}

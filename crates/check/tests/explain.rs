@@ -185,6 +185,45 @@ fn anything_else_gets_an_honest_generic_text() {
     );
 }
 
+/// A swap that failed wrote nothing, so it cannot be what overtook the value.
+#[test]
+fn a_failed_swap_is_never_blamed_as_a_write() {
+    explains(
+        [
+            lost(1, 0, put("k0", "a")),
+            ok(2, 0, 1_000, cas("k0", None, "b"), Reply::Swapped(false)),
+            ok(1, 5_000, 6_000, get("k0"), ABSENT),
+        ],
+        "client 1 found k0 absent at 5-6 ms, but no order of the 3 operations listed that respects real time allows it",
+    );
+    explains(
+        [
+            lost(1, 0, put("k0", "a")),
+            ok(2, 1_000, 2_000, cas("k0", None, "b"), Reply::Swapped(false)),
+            ok(2, 3_000, 4_000, cas("k0", None, "b"), Reply::Swapped(true)),
+        ],
+        r#"client 2's cas of k0 from absent to "b" succeeded at 3-4 ms, but no order of the 3 operations listed that respects real time allows it"#,
+    );
+}
+
+/// The last two reads get along with the writes. It takes the two before them to use up the
+/// writes that would explain it.
+#[test]
+fn two_reads_are_blamed_only_if_they_suffice() {
+    explains(
+        [
+            ok(1, 0, 9_000, put("k0", "a"), Reply::Done),
+            ok(2, 1_000, 2_000, get("k0"), value("a")),
+            ok(2, 3_000, 4_000, get("k0"), ABSENT),
+            lost(3, 0, cas("k0", None, "a")),
+            ok(3, 0, 9_000, delete("k0"), Reply::Done),
+            ok(2, 5_000, 6_000, get("k0"), value("a")),
+            ok(2, 7_000, 8_000, get("k0"), ABSENT),
+        ],
+        "client 2 found k0 absent at 7-8 ms, but no order of the 7 operations listed that respects real time allows it",
+    );
+}
+
 #[test]
 fn long_values_are_abbreviated() {
     let long = "é".repeat(500);
