@@ -16,6 +16,9 @@ struct Rate {
     dur_ms: (u64, u64),
 }
 
+/// This kind of fault does not occur.
+const NEVER: Rate = rate(0, 1, (0, 0));
+
 const fn rate(percent: u32, max_count: u64, dur_ms: (u64, u64)) -> Rate {
     Rate {
         percent,
@@ -74,59 +77,103 @@ impl Profile {
         slow: rate(20, 2, (100, 800)),
         add_node: rate(20, 2, (100, 800)),
         remove_node: rate(20, 2, (100, 800)),
-        shifting_partition: rate(10, 10, (50, 400)),
+        shifting_partition: rate(15, 12, (100, 500)),
     };
 
-    /// The generic profile, bent towards what the given bugs need. The hints only change how
-    /// often ordinary faults occur; none of them scripts a sequence of events.
+    /// No faults and no message loss: the canvas for hints that need a clear shot.
+    const UNDISTURBED: Profile = Profile {
+        drop_ppm: &[0],
+        dup_ppm: &[0],
+        snapshot_every: &[0],
+        crash: NEVER,
+        partition: NEVER,
+        cut_link: NEVER,
+        pause: NEVER,
+        clock_rate: NEVER,
+        slow: NEVER,
+        add_node: NEVER,
+        remove_node: NEVER,
+        shifting_partition: NEVER,
+        ..Profile::GENERIC
+    };
+
+    /// The profile for hunting `bugs`: a hinted one for a single bug that random faults rarely
+    /// reach, the generic one otherwise.
+    ///
+    /// A hint chooses the cluster size, the speed of network and disks, and which faults occur
+    /// how often. It says nothing about when, or to whom: victims and times stay random, and no
+    /// hint scripts a sequence of events or knows who leads.
     pub fn for_bugs(bugs: BugSet) -> Profile {
-        bugs.iter().fold(Profile::GENERIC, Profile::hint)
+        let mut bugs = bugs.iter();
+        match (bugs.next(), bugs.next()) {
+            (Some(bug), None) => Profile::hint(bug),
+            _ => Profile::GENERIC,
+        }
     }
 
-    fn hint(self, bug: Bug) -> Profile {
+    fn hint(bug: Bug) -> Profile {
         match bug {
-            // Needs three leaders in a row that each vanish right after their election, before
-            // they replicate much: constant leader failures on a slow network.
+            // Figure 8 of the Raft paper: three elections in a row, each new leader losing its
+            // majority before it replicates anything of its own. Ever-changing partitions topple
+            // leaders at that pace. Latency and one-entry messages keep the window open in which
+            // an old entry has reached a majority and the new no-op has not.
             Bug::CommitPriorTerm => Profile {
                 nodes: &[3, 3, 3, 5],
-                horizon_ms: (2_000, 4_000),
-                net_max_us: &[20_000, 40_000],
-                crash: rate(100, 14, (20, 400)),
-                partition: rate(100, 8, (50, 500)),
-                ..self
+                horizon_ms: (3_000, 5_000),
+                net_max_us: &[40_000],
+                disk_max_us: &[1_000],
+                max_batch: &[1],
+                shifting_partition: rate(100, 20, (150, 500)),
+                ..Profile::UNDISTURBED
             },
-            // Needs a voter to restart while the election it voted in is still undecided: quick
-            // restarts, and messages slow enough for two candidates to overlap.
+            // A voter has to restart while the election it voted in is still undecided: many
+            // short crashes, a slow network, and partitions to cause elections.
             Bug::ForgetVote => Profile {
-                nodes: &[3, 3, 5],
-                net_max_us: &[20_000, 40_000],
+                nodes: &[3],
+                net_max_us: &[40_000, 60_000],
                 disk_max_us: &[200, 1_000],
-                crash: rate(100, 16, (1, 60)),
-                partition: rate(80, 6, (50, 500)),
-                ..self
+                crash: rate(100, 30, (1, 60)),
+                shifting_partition: rate(100, 20, (150, 500)),
+                ..Profile::GENERIC
             },
-            // Needs the clocks of a cut-off leader and of its successor to disagree by more
-            // than the safety margin, and somebody still asking the old leader.
+            // The clocks of a cut-off leader and its successor have to disagree by more than
+            // the safety margin while clients are still asking the old one. Fast messages make
+            // for many reads in that short time.
             Bug::LeaseRead => Profile {
-                nodes: &[3, 3, 5],
+                nodes: &[3],
                 clients: (4, 6),
+                ops: (20, 60),
                 keys: (1, 1),
-                partition: rate(100, 6, (200, 800)),
-                clock_rate: rate(100, 5, (500, 2_500)),
-                ..self
+                horizon_ms: (2_000, 4_000),
+                net_max_us: &[500, 2_000],
+                drop_ppm: &[50_000, 200_000],
+                pause: rate(50, 4, (100, 900)),
+                clock_rate: rate(100, 4, (200, 2_000)),
+                shifting_partition: rate(100, 20, (150, 500)),
+                ..Profile::UNDISTURBED
             },
-            // Needs two leaders, each starting a different membership change before learning of
-            // the other's. Only even-sized clusters offer disjoint majorities.
+            // Only an unsynced last write can be torn: slow disks and many crashes.
+            Bug::AcceptTornWrites => Profile {
+                clients: (4, 6),
+                disk_max_us: &[20_000, 40_000],
+                crash: rate(100, 20, (10, 200)),
+                ..Profile::GENERIC
+            },
+            // Two leaders in a row must each start a different change without having committed
+            // anything, and the two halves of the cluster must then decide separately. Changes
+            // from four servers offer disjoint majorities, changes from three do not. Partitions
+            // last just long enough for one election; slow fsyncs delay the no-op.
             Bug::EarlyReconfig => Profile {
                 nodes: &[4],
-                horizon_ms: (1_500, 3_000),
-                net_max_us: &[5_000, 20_000, 40_000],
-                partition: rate(100, 8, (50, 500)),
-                add_node: rate(100, 4, (300, 1_500)),
-                remove_node: rate(100, 4, (300, 1_500)),
-                ..self
+                clients: (1, 3),
+                horizon_ms: (2_000, 4_000),
+                net_max_us: &[40_000],
+                disk_max_us: &[60_000],
+                remove_node: rate(100, 11, (300, 1_500)),
+                shifting_partition: rate(100, 20, (400, 450)),
+                ..Profile::UNDISTURBED
             },
-            _ => self,
+            _ => Profile::GENERIC,
         }
     }
 }

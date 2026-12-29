@@ -13,8 +13,12 @@ use sb_replica::{Input, Replica};
 /// Operators poll at this interval until their membership change is accepted.
 const OPERATOR_INTERVAL: Micros = 25_000;
 const CONVERGENCE_CHECK_INTERVAL: Micros = 10_000;
-/// How long a healed cluster may take to converge: fifteen to thirty election timeouts.
-const QUIET_LIMIT: Micros = 3_000_000;
+/// A healed cluster may take as long as it needs, provided that it gets somewhere: a node with a
+/// long backlog, a slow disk and tiny messages is not stuck. This is fifteen to thirty election
+/// timeouts without a single entry applied anywhere.
+const STALL_LIMIT: Micros = 3_000_000;
+/// Elections that never end apply a no-op each and would pass for progress.
+const QUIET_LIMIT: Micros = 30_000_000;
 
 impl World<'_> {
     pub(super) fn start_fault(&mut self, i: usize) {
@@ -145,7 +149,7 @@ impl World<'_> {
             self.queue.after(0, Event::ConvergenceCheck);
         }
         self.phase = Phase::Quiet {
-            deadline: self.queue.now() + QUIET_LIMIT,
+            since: self.queue.now(),
         };
         self.net.calm();
         for i in 0..self.faults.len() {
@@ -157,9 +161,19 @@ impl World<'_> {
     }
 
     pub(super) fn on_convergence_check(&mut self) {
+        let now = self.queue.now();
+        let applied = self.nodes.iter().filter_map(|n| n.replica());
+        let applied = applied.map(|r| r.applied()).sum();
+        if applied != self.progress.0 {
+            self.progress = (applied, now);
+        }
         let obstacle = self.obstacle_to_convergence();
-        let out_of_time =
-            matches!(self.phase, Phase::Quiet { deadline } if self.queue.now() >= deadline);
+        let out_of_time = match self.phase {
+            Phase::Quiet { since } => {
+                now >= since + QUIET_LIMIT || now >= since.max(self.progress.1) + STALL_LIMIT
+            }
+            _ => false,
+        };
         if obstacle.is_some() && !out_of_time {
             self.queue
                 .after(CONVERGENCE_CHECK_INTERVAL, Event::ConvergenceCheck);
@@ -172,10 +186,10 @@ impl World<'_> {
         if let (Some((detail, nodes)), true) = (obstacle, self.bugs.is_empty()) {
             let finding = Finding {
                 rule: Rule::Liveness,
-                detail: format!("{detail} {} ms after all faults healed", QUIET_LIMIT / 1000),
+                detail: format!("{detail} long after all faults healed"),
                 nodes,
             };
-            self.rec.check(self.queue.now(), Err(finding));
+            self.rec.check(now, Err(finding));
         }
     }
 

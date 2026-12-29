@@ -8,6 +8,8 @@ use sb_kv::{Command, Op, Reply, Value};
 use sb_raft::NodeId;
 
 const MS: Micros = 1_000;
+/// Patience doubles with every timeout, this many times at most.
+const MAX_BACKOFF: u32 = 2;
 
 /// The operation a client is waiting for.
 #[derive(Clone, Debug)]
@@ -29,6 +31,8 @@ pub(crate) struct Client {
     seq: u64,
     /// Counts attempts over the client's lifetime, so replies to older ones are recognisable.
     attempt: u32,
+    /// Timeouts since the operation in flight began.
+    timeouts: u32,
     /// What the client believes each key holds; gives its compare-and-swaps a chance.
     believed: Vec<Option<Value>>,
 }
@@ -45,6 +49,7 @@ impl Client {
             keys: keys.into(),
             seq: 0,
             attempt: 0,
+            timeouts: 0,
             believed: vec![None; keys.into()],
         }
     }
@@ -68,6 +73,7 @@ impl Client {
     pub fn begin(&mut self, history: usize) -> &InFlight {
         debug_assert!(self.in_flight.is_none());
         self.seq += 1;
+        self.timeouts = 0;
         let op = self.choose_op();
         self.in_flight.insert(InFlight {
             history,
@@ -103,7 +109,14 @@ impl Client {
     pub fn next_attempt(&mut self) -> (u32, Micros) {
         self.attempt += 1;
         let dice = self.dice.sub(self.seq).sub(3).sub(self.attempt.into());
-        (self.attempt, dice.between(50 * MS, 150 * MS))
+        let patience = dice.between(50 * MS, 150 * MS) << self.timeouts.min(MAX_BACKOFF);
+        (self.attempt, patience)
+    }
+
+    /// Backs off exponentially. Every retry of a write is one more entry in the log, so a
+    /// cluster with slow disks would otherwise drown in retries caused by its own slowness.
+    pub fn on_timeout(&mut self) {
+        self.timeouts += 1;
     }
 
     /// Whether `attempt` is the one the client is currently waiting for.
@@ -174,6 +187,21 @@ mod tests {
         c.begin(1);
         c.next_attempt();
         assert!(c.on_ok(second, &Reply::Done).is_none(), "previous op");
+    }
+
+    #[test]
+    fn patience_grows_with_every_timeout_and_resets_with_the_next_operation() {
+        let mut c = client();
+        c.begin(0);
+        for factor in [1, 2, 4, 4] {
+            let (_, patience) = c.next_attempt();
+            assert!((50 * MS * factor..=150 * MS * factor).contains(&patience));
+            c.on_timeout();
+        }
+        let (attempt, _) = c.next_attempt();
+        c.on_ok(attempt, &Reply::Done);
+        c.begin(1);
+        assert!(c.next_attempt().1 <= 150 * MS);
     }
 
     #[test]

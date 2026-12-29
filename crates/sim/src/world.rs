@@ -85,9 +85,9 @@ enum Phase {
     /// Nothing is made easier for it yet: as long as this phase only ever cuts a run short,
     /// removing the last fault cannot change what happened before it.
     Idle,
-    /// Everything has healed; the cluster has until `deadline` to converge.
+    /// Everything has healed and the cluster is expected to converge.
     Quiet {
-        deadline: Micros,
+        since: Micros,
     },
     Finished,
 }
@@ -104,6 +104,8 @@ pub(crate) struct World<'a> {
     faults: Vec<FaultState>,
     keys: Vec<String>,
     phase: Phase,
+    /// Entries applied by all nodes together when last checked, and when that last changed.
+    progress: (u64, Micros),
     next_packet: u64,
     rec: Recorder,
 }
@@ -136,6 +138,7 @@ impl<'a> World<'a> {
             faults: vec![FaultState::Pending; scenario.faults.len()],
             keys: (0..scenario.keys).map(|k| format!("k{k}")).collect(),
             phase: Phase::Turbulent,
+            progress: (0, 0),
             next_packet: 1,
             rec: Recorder::new(opts.trace),
         };

@@ -53,6 +53,7 @@ impl World<'_> {
 
     pub(super) fn on_client_timeout(&mut self, i: usize, attempt: u32) {
         if self.clients[i].awaits(attempt) {
+            self.clients[i].on_timeout();
             self.clients[i].target = self.node_after(self.clients[i].target);
             self.send_request(i);
         }
